@@ -1,19 +1,23 @@
-# v1.7.0 增量更新
+# v1.8.0 增量更新
 
 ## 安全与兼容性
 
-- **兼容基线升级**：对齐 CC Switch **4.0.38** / Codex 0.169 / 数据库 **schema v27**（4.0.34 的 v26→v27 只加 `skills.repo_host` 与 `skill_repos.host`，老行无需回填，`NULL` 按 `github.com` 读）。
-- **【安全】`repair --mode live-only` 改为 provider 专用**：此前 `--target config.toml --mode live-only` 会直接把 live 的 Codex 配置当成"混进了 live-only 段落"来清理，实测会把 `[plugins]`（含 20 个插件子表）、`[marketplaces]`、`[projects]`、`[desktop]`、`[features]`、`[memories]`、`[windows]`、`[sandbox_workspace_write]`、`[shell_environment_policy]` 共 46 个段落（7197 → 3594 字节）全部删掉——和 2026-08-23 那次配置损毁同一类破坏面。现在该组合会直接拒绝并提示改用 `repair --target provider --provider-id <id> --mode live-only`；`--target config.toml --mode both` 不受影响。
-- **DSH 思考档位规范化（对齐 4.0.38 #9785）**：`dsh-provider-set` 现在按上游 `normalize_reasoning_efforts` 处理 `reasoningEfforts`——把 YAML 工具写坏的 `false` 键改回 `off`，剔除 `off/minimal/low/medium/high/xhigh/max` 之外的档位，剔除值不是 string/null 的条目，清空后删除整个键。这正是 4.0.38 修复"DeepSeek Harness 第三方供应商全部消失"的根因：一个非法键会让 DSH 判定整段供应商配置无效。
-- **`check --strict` / `doctor` 新增 DSH 坏档位检测**：逐 profile 扫描 `reasoningEfforts`，报告 `false` 键、非法档位、非 string/null 值与非块式（flow）写法，`dsh-provider-set` 前会先被 preflight 拦下。两个子命令新增 `--dsh-home`。
-- **不可读条目不再静默跳过（对齐 4.0.37 #9767）**：供应商 `settings_config` 或 MCP `server_config` 解析失败时，`check --strict` 会报出该行，`doctor --audit` 新增 `unreadable entries: N` 明细段，三向对比遇到坏行改为跳过并说明原因。CCS 4.0.37+ 对这些条目是"原样保留、不可编辑/启用、可单独删除、故障转移跳过"，技能现在能把这些行指出来。
-- **技能仓库多站点（对齐 4.0.34）**：`skill-upsert` 新增 `--repo-host`，写入 `skills.repo_host`（v27 之前自动跳过该列）；`doctor` 输出 `skills repo_host:` 与 `skill_repos host:` 分布，缺列时提示 `column absent (pre-4.0.34 schema)`。
-- **测试**：新增 8 个用例（live-only 拒绝与 provider 卡仍可用、DSH 档位规范化、坏档位检测正反例、不可读条目审计、`repo_host` 写入与 v27 之前兼容），共 89 个用例全绿。
+- **兼容基线升级**：对齐 CC Switch **4.0.44** / Codex 0.169 / 数据库 **schema v29**（4.0.41 的 v27→v28 加 `enabled_codebuddy`，4.0.44 的 v28→v29 加 `enabled_zcode`；两列都有 `DEFAULT 0`，老行无需回填）。受管应用从 16 个扩到 **18 个**。
+- **【安全】WAL 数据库不再用文件拷贝备份**：4.0.40 起 CCS 主库是 `journal_mode=wal`。此前 `snapshot` 与自动备份用 `shutil.copy2` 拷主文件，拿到的只是最后一次 checkpoint 的状态——实测副本读到 `user_version=27`、skills 24 列，而真实库是 v29、26 列，恢复它会直接丢列丢数据。现在 `snapshot`、`repair` 自动备份、`doctor --compare-backup` 全部走 `sqlite3.Connection.backup()`（与 CCS 自身 `rusqlite::backup::Backup` 同一机制）；备份失败时才回退到"主库 + `-wal`/`-shm` 一起拷"。
+- **`doctor` 新增 WAL 报告**：打印 `db journal_mode: wal  sidecars=cc-switch.db-wal, cc-switch.db-shm`，一眼能看出当前库是不是 WAL、旁路文件在不在。
+- **`diff` 先报 schema 版本**：`ccs_db.py diff <snapshot 目录>` 现在开头打印 `== schema user_version: backup=29 current=29 ==`；当备份比当前库旧时会明确告警「该备份早于当前 schema，用普通文件拷贝取的 WAL 快照会丢掉还在 -wal 里的内容，请用 v1.8.0+ 的 `snapshot` 重取后再信任这次对比」。
+- **skills 源目录跟随设置**：此前 `doctor` 与 `skill-upsert` 都硬编码 `<cc-home>/skills`，而 CCS 4.0 的 `skillStorageLocation=unified` 会把源放到 `~/.agents/skills`——此时技能会读错目录、报错路径。现在两者统一按 `settings.json` 的 `skillStorageLocation` 解析，`doctor` 输出 `skills_dir: … exists=… source=settings.json:<值>`（未设置时为 `source=default`，未知值会回退 `cc_switch` 并在 source 里注明）。
+- **新增应用 CodeBuddy（4.0.41+ / schema v28）**：`mcp-upsert` / `skill-upsert` / `prompt-set` / `set-flags` 全部支持 `codebuddy`；供应商编辑被明确拒绝并指向 `<CODEBUDDY_CONFIG_DIR>/models.json`，说明该文件必须严格 JSON（带注释或尾逗号会被 CodeBuddy 整份忽略）。
+- **新增应用 ZCode（4.0.44+ / schema v29）**：同样全链路支持 `zcode`；供应商编辑被拒绝并指向 `<ZCODE_HOME>/v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），说明 CCS 永不写 `v2/config.json` 的 provider 字段。
+- **缺列提示补全**：`set-flags` 在旧库上现在会提示 `enabled_codebuddy needs 4.0.41+ (schema v28)` 与 `enabled_zcode needs 4.0.44+ (schema v29)`，不再只说"列不存在"。
+- **测试**：新增 8 个用例（CodeBuddy/ZCode 全链路与版本提示、两者供应商编辑拒绝、WAL 快照必须保住未 checkpoint 的提交、`doctor` 的 journal 模式与旁路报告、`diff` 的 schema 版本告警、`skillStorageLocation` 四种取值、unified 目录下的 `skill-upsert`），共 **97 个用例**。
 
 ## 文档
 
-- 补齐 **4.0.33–4.0.38** 六版行为变化：4.0.33 的"先复制后替换"、4.0.36 的插件页矩阵（6 个应用，Codex 停用插件只改 `[plugins."<插件>@<市场>"].enabled`）与私有仓库令牌（存系统凭据管理器、不随云同步）、4.0.37 的不可读条目与小写 `[1m]`、4.0.38 的 #9785。
-- 版本基线统一刷到 4.0.38 / Codex 0.169 / schema v27（`SKILL.md`、`README.md`、`README.en.md`、`references/*`）。
+- 补齐 **4.0.39–4.0.44** 六版行为变化：4.0.39 的备份总大小上限 `backup_max_total_mb` 与插件页不再建空目录、4.0.40 的 WAL 与 Host 头校验/插件页加入 agy、4.0.41 的 CodeBuddy 与 v28、4.0.42 的 Copilot Auto 选模型、4.0.43 的 OpenCode 2 与 OpenClaw 块注释修复、4.0.44 的 ZCode 与 v29 及"Antigravity 账号交给 agy 自己"。
+- 插件页矩阵从 6 个应用改为 **7 个**（4.0.40 起含 Antigravity），并注明市场仍只有 Claude Code / Codex / Grok Build 能管。
+- 新增一排排障条目：WAL 库用普通拷贝备份会退回旧 schema、`unified` 模式下读错 skills 目录、CodeBuddy `models.json` 加注释导致整份被忽略、在 `~/.zcode/v2/config.json` 改供应商无效。
+- 版本基线统一刷到 4.0.44 / Codex 0.169 / schema v29（`SKILL.md`、`README.md`、`README.en.md`、`references/*`）。
 
 ## 更新安装方法
 
@@ -30,20 +34,24 @@
 
 ---
 
-## v1.7.0 Incremental (English)
+## v1.8.0 Incremental (English)
 
-- **Compatibility baseline**: now targets CC Switch **4.0.38**, Codex 0.169 and database **schema v27** (the 4.0.34 v26→v27 migration only adds `skills.repo_host` and `skill_repos.host`; existing rows need no backfill and `NULL` reads as `github.com`).
-- **[Safety] `repair --mode live-only` is now provider-only**: `--target config.toml --mode live-only` used to treat the live Codex config itself as "sections that leaked in from a live config" and strip them — measured on a real machine it deleted 46 sections (20 `[plugins."…"…]`, `[marketplaces]`, `[projects]`, `[desktop]`, `[features]`, `[memories]`, `[windows]`, `[sandbox_workspace_write]`, `[shell_environment_policy]`, 7197 → 3594 bytes), the same blast radius as the 2026-08-23 config-corruption incident. That combination is now refused with a pointer to `repair --target provider --provider-id <id> --mode live-only`; `--target config.toml --mode both` still works.
-- **DSH reasoning-level normalization (aligns with 4.0.38 #9785)**: `dsh-provider-set` now applies the upstream `normalize_reasoning_efforts` rules — a `false` key written by a YAML tool is rewritten to `off`, levels outside `off/minimal/low/medium/high/xhigh/max` are dropped, entries whose value is not a string or null are dropped, and an empty result removes the whole key. This is the exact root cause the 4.0.38 release fixed for "every DeepSeek Harness third-party provider disappeared": one invalid key makes DSH reject the entire provider block.
-- **New bad-level detection in `check --strict` / `doctor`**: every profile's `reasoningEfforts` is scanned for the `false` key, unknown levels, non-string/null values and flow-style mappings, and preflight blocks `dsh-provider-set` while they exist. Both subcommands accept `--dsh-home`.
-- **Unreadable entries are no longer swallowed (aligns with 4.0.37 #9767)**: when a provider `settings_config` or MCP `server_config` fails to parse, `check --strict` reports the row and `doctor --audit` prints an `unreadable entries: N` section with per-row detail; the three-way audit skips such rows with an explanation instead of raising. CC Switch 4.0.37+ keeps these entries as-is (not editable or enableable, deletable on their own, skipped by failover) and the skill can now point them out.
-- **Multi-host skill repositories (aligns with 4.0.34)**: `skill-upsert` gained `--repo-host` and writes `skills.repo_host` (skipped automatically on pre-v27 schemas); `doctor` prints the `skills repo_host:` and `skill_repos host:` distributions and reports `column absent (pre-4.0.34 schema)` when missing.
-- **Tests**: 8 new cases (live-only refusal plus provider cards still working, DSH level normalization, bad-level detection in both directions, unreadable-entry audit, `repo_host` on v27 and graceful degradation before it) for a total of 89 green tests.
+- **Compatibility baseline**: now targets CC Switch **4.0.44**, Codex 0.169 and database **schema v29** (4.0.41's v27→v28 adds `enabled_codebuddy`, 4.0.44's v28→v29 adds `enabled_zcode`; both carry `DEFAULT 0`, so existing rows need no backfill). The managed set grows from 16 apps to **18**.
+- **[Safety] WAL databases are no longer backed up with a file copy**: since 4.0.40 the CC Switch main database runs as `journal_mode=wal`. `snapshot` and the automatic pre-repair backups used `shutil.copy2` on the main file, which only captures the last checkpoint — measured, the copy reported `user_version=27` with 24 skills columns while the live database was v29 with 26, so restoring it silently loses columns and data. `snapshot`, the automatic repair backups and `doctor --compare-backup` now all go through `sqlite3.Connection.backup()` (the same mechanism as CC Switch's own `rusqlite::backup::Backup`); only if that fails does it fall back to copying the main file together with `-wal`/`-shm`.
+- **`doctor` reports WAL state**: it prints `db journal_mode: wal  sidecars=cc-switch.db-wal, cc-switch.db-shm`, so you can see at a glance whether the database is in WAL mode and whether the sidecars are present.
+- **`diff` prints the schema version first**: `ccs_db.py diff <snapshot dir>` now starts with `== schema user_version: backup=29 current=29 ==` and warns loudly when the backup predates the current schema — a plain file copy of a WAL database drops whatever is still in `-wal`, so re-take it with `snapshot` (v1.8.0+) before trusting the diff.
+- **The skills source directory follows the setting**: `doctor` and `skill-upsert` used to hard-code `<cc-home>/skills`, but with `skillStorageLocation=unified` CC Switch keeps the source in `~/.agents/skills`, where the skill would look in the wrong place. Both now resolve `skillStorageLocation` from `settings.json`; `doctor` prints `skills_dir: … exists=… source=settings.json:<value>` (`source=default` when unset, and an unknown value falls back to `cc_switch` with a note in the source label).
+- **New app CodeBuddy (4.0.41+ / schema v28)**: `mcp-upsert`, `skill-upsert`, `prompt-set` and `set-flags` all accept `codebuddy`; provider edits are refused with a pointer to `<CODEBUDDY_CONFIG_DIR>/models.json` and a warning that the file must stay strict JSON, because CodeBuddy ignores the whole file when it contains comments or trailing commas.
+- **New app ZCode (4.0.44+ / schema v29)**: the same end-to-end support for `zcode`; provider edits are refused with a pointer to `<ZCODE_HOME>/v2/provider_config.json` (`config.modelConfigRules` plus `providerOrder`) and a note that CC Switch never writes provider fields into `v2/config.json`.
+- **Complete missing-column messages**: on older schemas `set-flags` now reports `enabled_codebuddy needs 4.0.41+ (schema v28)` and `enabled_zcode needs 4.0.44+ (schema v29)` instead of only saying the column is absent.
+- **Tests**: 8 new cases (CodeBuddy/ZCode across every subcommand plus the version hints, provider-edit refusal for both, WAL snapshots preserving un-checkpointed commits, the doctor journal-mode and sidecar report, the diff schema-version warning, all four `skillStorageLocation` values, and `skill-upsert` against the unified directory) for a total of **97 tests**.
 
 ### Documentation
 
-- Adds the full **4.0.33–4.0.38** behavior changes: 4.0.33's copy-then-replace skill updates, 4.0.36's Plugins page matrix (6 apps; disabling a Codex plugin only flips `[plugins."<plugin>@<marketplace>"]` `enabled`) and private skill repositories (tokens in the OS credential manager, never part of cloud sync), 4.0.37's unreadable entries and lowercase `[1m]`, and 4.0.38's #9785.
-- Version baselines bumped to 4.0.38 / Codex 0.169 / schema v27 across `SKILL.md`, `README.md`, `README.en.md` and `references/*`.
+- Adds the full **4.0.39–4.0.44** behavior changes: 4.0.39's backup total-size cap `backup_max_total_mb` and the Plugins page no longer creating empty app directories, 4.0.40's WAL switch plus Host-header validation and Antigravity in the Plugins page, 4.0.41's CodeBuddy and v28, 4.0.42's Copilot auto model selection, 4.0.43's OpenCode 2 and the OpenClaw block-comment fix, and 4.0.44's ZCode, v29 and "Antigravity accounts belong to agy".
+- The Plugins page matrix grows from 6 apps to **7** (Antigravity included since 4.0.40), noting that marketplaces remain limited to Claude Code, Codex and Grok Build.
+- Four new troubleshooting rows: a plain-copy backup of a WAL database reverts to an older schema, the wrong skills directory under `unified`, CodeBuddy ignoring `models.json` because of comments, and editing providers in `~/.zcode/v2/config.json` having no effect.
+- Version baselines bumped to 4.0.44 / Codex 0.169 / schema v29 across `SKILL.md`, `README.md`, `README.en.md` and `references/*`.
 
 ### Update / Install
 

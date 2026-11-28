@@ -98,6 +98,8 @@ APP_TYPES = (
     "dsh",
     "copilot",
     "workbuddy",
+    "codebuddy",
+    "zcode",
 )
 
 # CC Switch 4.0 (schema v20) removed the common-config snippet; the DB may
@@ -133,6 +135,8 @@ FLAG_COLUMNS = (
     ("dsh", "enabled_dsh"),
     ("copilot", "enabled_copilot"),
     ("workbuddy", "enabled_workbuddy"),
+    ("codebuddy", "enabled_codebuddy"),
+    ("zcode", "enabled_zcode"),
 )
 
 # Only these app types have a common-config snippet and the per-provider
@@ -151,6 +155,42 @@ def resolve_paths(args) -> tuple:
     cc_home = Path(args.cc_home).expanduser() if args.cc_home else default_cc_home()
     db_path = Path(args.db).expanduser() if args.db else cc_home / "cc-switch.db"
     return cc_home, db_path
+
+
+def read_ccs_settings(cc_home):
+    """`<cc-home>/settings.json` as a dict (empty when missing or unreadable)."""
+    path = Path(cc_home) / "settings.json"
+    if not path.exists():
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            obj = json.load(f)
+    except Exception:
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def resolve_skills_root(cc_home):
+    """The skills SSOT directory, following the `skillStorageLocation` setting.
+
+    CC Switch keeps skill sources in one of two places (`SkillStorageLocation`
+    in `src-tauri/src/services/skill.rs`):
+      * `cc_switch` (default) -> `<cc-home>/skills`
+      * `unified`             -> `~/.agents/skills`
+    Returns `(path, source)` so callers can print where the value came from.
+    """
+    settings = read_ccs_settings(cc_home)
+    location = settings.get("skillStorageLocation")
+    if location == "unified":
+        return Path.home() / ".agents" / "skills", "settings.json:unified"
+    if location == "cc_switch":
+        return Path(cc_home) / "skills", "settings.json:cc_switch"
+    if location:
+        return (
+            Path(cc_home) / "skills",
+            f"settings.json:{location} (unknown value, assuming cc_switch)",
+        )
+    return Path(cc_home) / "skills", "default"
 
 
 def read_text(path):
@@ -426,7 +466,8 @@ def cmd_skill_upsert(args):
     directory = args.directory or args.name
     cc_home, db_path = resolve_paths(args)
     run_preflight(args, cc_home, db_path, ())
-    source_dir = cc_home / "skills" / directory
+    skills_root, _skills_source = resolve_skills_root(cc_home)
+    source_dir = skills_root / directory
     source = source_dir / "SKILL.md"
     content_hash = args.content_hash or ""
     if source.exists():
@@ -563,6 +604,21 @@ def _reject_structured_provider_edit(app_type):
             "entries that each carry their own url/apiKey, tagged with ccSwitchProviderId; this "
             "helper manages workbuddy prompts, skills and MCP flags only. Use the CC Switch card "
             "and fully quit WorkBuddy before switching accounts."
+        )
+    if app_type == "codebuddy":
+        raise SystemExit(
+            "CodeBuddy providers live in <CODEBUDDY_CONFIG_DIR>/models.json, one custom entry per "
+            "card with a 'custom-local:' model id; the file must stay strict JSON because CodeBuddy "
+            "ignores the whole file when it contains comments, and CCS validates it as a whole "
+            "document before writing. This helper manages codebuddy prompts, skills and MCP flags "
+            "only; use the CC Switch card for providers."
+        )
+    if app_type == "zcode":
+        raise SystemExit(
+            "ZCode providers live in <ZCODE_HOME>/v2/provider_config.json (config.modelConfigRules "
+            "plus providerOrder) and are validated as a whole document before CCS writes them; CCS "
+            "never writes provider fields into v2/config.json. This helper manages zcode prompts, "
+            "skills and MCP flags only; use the CC Switch card for providers."
         )
 
 
@@ -1828,7 +1884,9 @@ def cmd_set_flags(args):
             "upgrade CC Switch (enabled_pi needs 4.0+, enabled_agy needs 4.0.18+, "
             "enabled_kimi needs 4.0.19+, enabled_omp needs 4.0.20+, "
             "enabled_dsh needs 4.0.22+, enabled_copilot needs 4.0.29+ (schema v25), "
-            "enabled_workbuddy needs 4.0.31+ (schema v26), enabled_mcode needs 3.20.4+)"
+            "enabled_workbuddy needs 4.0.31+ (schema v26), enabled_codebuddy needs "
+            "4.0.41+ (schema v28), enabled_zcode needs 4.0.44+ (schema v29), "
+            "enabled_mcode needs 3.20.4+)"
         )
     row = cur.execute(f"SELECT name FROM {args.table} WHERE name=?", (args.name,)).fetchone()
     if not row:
@@ -1931,7 +1989,7 @@ def cmd_check(args):
 
 def cmd_doctor(args):
     cc_home, db_path = resolve_paths(args)
-    skills_root = cc_home / "skills"
+    skills_root, skills_source = resolve_skills_root(cc_home)
     settings_file = cc_home / "settings.json"
     codex_unified_history = None
     codex_migrate_existing = None
@@ -1941,7 +1999,7 @@ def cmd_doctor(args):
     codex_mode = None
     print(f"cc_home:    {cc_home}")
     print(f"db:         {db_path}  exists={db_path.exists()}")
-    print(f"skills_dir: {skills_root}  exists={skills_root.exists()}")
+    print(f"skills_dir: {skills_root}  exists={skills_root.exists()}  source={skills_source}")
     print(f"settings:   {settings_file}  exists={settings_file.exists()}")
 
     if not db_path.exists():
@@ -1954,6 +2012,16 @@ def cmd_doctor(args):
     except Exception:
         version = None
     print(f"db schema user_version: {version}")
+    journal = None
+    try:
+        journal = cur.execute("PRAGMA journal_mode").fetchone()[0]
+    except Exception:
+        journal = None
+    sidecars = [p.name for p in db_sidecars(db_path) if p.exists()]
+    print(
+        f"db journal_mode: {journal}"
+        + (f"  sidecars={', '.join(sidecars)}" if sidecars else "  sidecars=none")
+    )
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
     print(f"tables ({len(tables)}): {', '.join(tables)}")
     print("providers per app:")
@@ -3679,11 +3747,84 @@ def run_preflight(args, cc_home, db_path, targets=("providers", "config", "commo
     return issues
 
 
+def db_sidecars(db_path):
+    """Companion files SQLite keeps next to a database (`-wal`, `-shm`, `-journal`)."""
+    base = Path(db_path)
+    return [Path(str(base) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+
+
+def db_journal_mode(db_path):
+    """`PRAGMA journal_mode` of a database (None when it cannot be read)."""
+    try:
+        con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+    try:
+        return con.execute("PRAGMA journal_mode").fetchone()[0]
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def copy_db_snapshot(src, dst):
+    """Copy a live SQLite database without losing anything buffered in the WAL.
+
+    CC Switch 4.0.40 moved the main database to WAL (`PRAGMA journal_mode =
+    WAL` + `synchronous = NORMAL`). A plain file copy of `cc-switch.db` then
+    captures only the last checkpoint: every commit still sitting in
+    `cc-switch.db-wal` is missing, so the copy silently reports an older
+    `user_version` and lacks recently added columns. CC Switch avoids the same
+    trap by using the SQLite online-backup API (`rusqlite::backup::Backup`) in
+    `src-tauri/src/database/backup.rs` — it never calls `fs::copy`. Python's
+    stdlib exposes the same API as `sqlite3.Connection.backup()`.
+    """
+    src = Path(src)
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    for leftover in (tmp, *db_sidecars(tmp)):
+        if leftover.exists():
+            leftover.unlink()
+    source = None
+    try:
+        source = sqlite3.connect(
+            f"file:{src.as_posix()}?mode=ro", uri=True, timeout=10
+        )
+        target = sqlite3.connect(str(tmp))
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    except sqlite3.Error:
+        # Unreadable database (or a SQLite too old for the backup API): fall
+        # back to a byte copy plus its sidecars, which at least keeps the WAL
+        # contents instead of dropping them.
+        if source is not None:
+            source.close()
+            source = None
+        for leftover in (tmp, *db_sidecars(tmp)):
+            if leftover.exists():
+                leftover.unlink()
+        shutil.copy2(src, tmp)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(src) + suffix)
+            if sidecar.exists():
+                shutil.copy2(sidecar, Path(str(tmp) + suffix))
+    finally:
+        if source is not None:
+            source.close()
+    if dst.exists():
+        dst.unlink()
+    tmp.replace(dst)
+    return dst
+
+
 def backup_db(cc_home, db_path, slug):
     backups = cc_home / "backups"
     backups.mkdir(parents=True, exist_ok=True)
     dst = backups / f"db_backup_{time.strftime('%Y%m%d-%H%M%S')}-{slug}.db"
-    shutil.copy2(db_path, dst)
+    copy_db_snapshot(db_path, dst)
     return dst
 
 
@@ -3869,6 +4010,19 @@ def _compare_db(cur_db, snap_db):
         c.close()
         return out
 
+    # A backup made by a plain file copy of a WAL database misses everything
+    # still in `-wal`, so it can look like a rollback. Report the schema
+    # versions side by side instead of presenting those rows as real changes.
+    cur_version = db_schema_version(cur_db)
+    snap_version = db_schema_version(snap_db)
+    print(f"== schema user_version: backup={snap_version} current={cur_version} ==")
+    if cur_version and snap_version and cur_version > snap_version:
+        print(
+            "  [warn] the backup predates the current schema; a copy taken with a "
+            "plain file copy of a WAL database drops everything still in -wal. "
+            "Re-take it with 'snapshot' (v1.8.0+) before trusting this diff"
+        )
+
     tables = ("providers", "settings", "mcp_servers", "skills", "prompts")
     a = dump(snap_db, tables)
     b = dump(cur_db, tables)
@@ -3908,7 +4062,7 @@ def cmd_snapshot(args):
     cc_home, db_path = resolve_paths(args)
     snap = cc_home / "snapshots" / time.strftime("%Y%m%d-%H%M%S")
     snap.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(db_path, snap / "cc-switch.db")
+    copy_db_snapshot(db_path, snap / "cc-switch.db")
     cfg = codex_config_path()
     if cfg.exists():
         shutil.copy2(cfg, snap / "config.toml")
@@ -4228,7 +4382,7 @@ def build_parser():
             "enable_codex", "enable_claude", "enable_gemini", "enable_opencode",
             "enable_hermes", "enable_grokbuild", "enable_mcode", "enable_pi",
             "enable_agy", "enable_kimi", "enable_omp", "enable_dsh",
-            "enable_copilot", "enable_workbuddy",
+            "enable_copilot", "enable_workbuddy", "enable_codebuddy", "enable_zcode",
         ):
             sp.add_argument(f"--{flag.replace('_', '-')}", dest=flag, action="store_true", default=False)
 
@@ -4326,7 +4480,7 @@ def build_parser():
     f.add_argument("--name", required=True)
     for key in (
         "codex", "claude", "gemini", "opencode", "hermes", "grokbuild", "mcode", "pi",
-        "agy", "kimi", "omp", "dsh", "copilot", "workbuddy",
+        "agy", "kimi", "omp", "dsh", "copilot", "workbuddy", "codebuddy", "zcode",
     ):
         f.add_argument(f"--{key}", type=int, choices=(0, 1), default=None, help="1 = enable, 0 = disable")
     f.set_defaults(func=cmd_set_flags)

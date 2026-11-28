@@ -1,6 +1,8 @@
 # CC Switch 架构速查
 
-## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.34–4.0.38 = schema v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
+## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.44 = schema v29；4.0.41–4.0.43 = v28；4.0.34–4.0.40 = v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
+
+> **4.0.40 起主库为 WAL 模式**（`journal_mode=wal`，另有 `cc-switch.db-wal` / `-shm`）。直接 `copy` 主库会丢掉还在 `-wal` 里的提交：实测字节拷贝读到 `user_version=27`、skills 24 列，而实际库是 v29、26 列。备份一律走 `snapshot` / 自动 repair 备份（内部 `sqlite3.Connection.backup()`，与 CCS 自己的 `rusqlite::backup::Backup` 一致）。
 
 `cc-home` 解析顺序：`CC_SWITCH_HOME` 环境变量 → `~/.cc-switch`。
 
@@ -8,10 +10,10 @@
 
 | 表 | 作用 | 关键列 |
 | --- | --- | --- |
-| providers | 各应用下的供应商 | app_type(16 个应用), settings_config(JSON：`config` TOML / `env` / `modelCatalog`；mcode `name/kind/enabled/api/options/models`；kimi `provider/models`；agy 终端启动；omp `models.yml` 卡片；dsh `api/options/models` 卡片；copilot `{provider, models, reasoningEffort}`；workbuddy 模型条目), provider_type, is_current, meta |
-| prompts | 全局提示词 | app_type(codex/claude/claude-desktop/gemini/grokbuild/opencode/openclaw/hermes/pi/mcode/kimi/agy/omp/dsh/copilot/workbuddy；Claude Desktop 不支持), name(`全局`), content, enabled |
-| skills | skill 管理 | id(`local:<name>`), name, directory, repo_owner/repo_name/repo_branch/readme_url, **repo_host（v27，`NULL` 按 `github.com` 读）**, enabled_codex/claude/gemini/opencode/hermes/grokbuild/mcode/agy/kimi/dsh/copilot/workbuddy, installed_at, content_hash；Pi/OMP 按存在判定，v24 新增 `enabled_dsh`、v25 `enabled_copilot`、v26 `enabled_workbuddy`、v27 `repo_host` |
-| mcp_servers | MCP 面板 | id(slug), name, server_config(JSON), description, tags, enabled_codex/claude/gemini/opencode/hermes/grokbuild/mcode/pi/agy/kimi/omp/dsh/copilot/workbuddy（v23 `enabled_omp`、v24 `enabled_dsh`、v25 `enabled_copilot`、v26 `enabled_workbuddy`）。只放用户自建/CCS 管理的服务器 |
+| providers | 各应用下的供应商 | app_type(18 个应用), settings_config(JSON：`config` TOML / `env` / `modelCatalog`；mcode `name/kind/enabled/api/options/models`；kimi `provider/models`；agy 终端启动；omp `models.yml` 卡片；dsh `api/options/models` 卡片；copilot `{provider, models, reasoningEffort}`；workbuddy 模型条目；codebuddy `custom-local:` 模型条目；zcode `config.modelConfigRules` + `providerOrder`), provider_type, is_current, meta |
+| prompts | 全局提示词 | app_type(codex/claude/claude-desktop/gemini/grokbuild/opencode/openclaw/hermes/pi/mcode/kimi/agy/omp/dsh/copilot/workbuddy/codebuddy/zcode；Claude Desktop 不支持), name(`全局`), content, enabled |
+| skills | skill 管理 | id(`local:<name>`), name, directory, repo_owner/repo_name/repo_branch/readme_url, **repo_host（v27，`NULL` 按 `github.com` 读）**, enabled_codex/claude/gemini/opencode/hermes/grokbuild/mcode/agy/kimi/dsh/copilot/workbuddy/codebuddy/zcode, installed_at, content_hash；Pi/OMP 按存在判定，v24 新增 `enabled_dsh`、v25 `enabled_copilot`、v26 `enabled_workbuddy`、v27 `repo_host`、v28 `enabled_codebuddy`、v29 `enabled_zcode` |
+| mcp_servers | MCP 面板 | id(slug), name, server_config(JSON), description, tags, enabled_codex/claude/gemini/opencode/hermes/grokbuild/mcode/pi/agy/kimi/omp/dsh/copilot/workbuddy/codebuddy/zcode（v23 `enabled_omp`、v24 `enabled_dsh`、v25 `enabled_copilot`、v26 `enabled_workbuddy`、v28 `enabled_codebuddy`、v29 `enabled_zcode`）。只放用户自建/CCS 管理的服务器 |
 | settings | 通用配置 | key(common_config_codex/common_config_claude/claude_desktop_gateway_token/official_providers_seeded/...), value |
 
 ### CCS 自管表（不要手改）
@@ -60,16 +62,18 @@
 - **Codex 会话压缩（4.0.7）**：开关直接改 `config.toml`，写入 `[features] local_thread_store_compression = true`；Codex 启动时把 7 天以上没动过的会话压成同名 `.jsonl.zst`（CCS 不另存该设置；直接读 `.jsonl` 的第三方工具可能读不到压缩会话）。
 - **恢复 `.db` 备份（3.20 行为变化）**：恢复后会按新库**重写所有受管应用的 live 配置（Pi 除外）**，而旧版只改数据库——恢复后仍需复核 MCP 三处一致。
 
-## 受管应用（CCS 4.0.38 共 16 个）与 Skills 目录
+## 受管应用（CCS 4.0.44 共 18 个）与 Skills 目录
 
 见 references/apps.md 的完整矩阵。
 
 ## Skills 目录
 
-- 源：`<cc-home>/skills/<name>`（`skillStorageLocation=cc_switch` 时）
+- 源：`<cc-home>/skills/<name>`（`skillStorageLocation=cc_switch`，默认）或 `~/.agents/skills/<name>`（`skillStorageLocation=unified`）。**以 `settings.json` 为准**：`doctor` 会打印 `skills_dir: … source=settings.json:<值>`，`skill-upsert` 也从同一处读源目录；不要假定一律在 `<cc-home>/skills`。
 - 各受管应用：`~/.<app>/skills/<name>`，形态由 `skillSyncMethod` 决定（`auto` 优先 symlink、失败或已有普通目录时回退 copy；`symlink` 恒为链接；`copy` 恒为复制）
 - `skills.content_hash` 按完整目录计算：相对路径排序，忽略隐藏文件、`__pycache__/` 与 `*.pyc`。仅运行 Skill 生成 Python 字节码不应造成“可更新”假阳性。
 - GitHub Copilot CLI：`<COPILOT_HOME>/skills/<name>`（`COPILOT_HOME` 或 `~/.copilot`）
 - Tencent WorkBuddy：`<WORKBUDDY_CONFIG_DIR>/skills/<name>`（`WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`）
+- CodeBuddy：`<CODEBUDDY_CONFIG_DIR>/skills/<name>`（`CODEBUDDY_CONFIG_DIR` 或 `~/.codebuddy`）
+- ZCode：`<ZCODE_HOME>/skills/<name>`（设置里的目录 → `~/.zcode`，没有 `ZCODE_HOME` 环境变量）
 - MiniMax Code：`~/.minimax/skills/<name>`（数据目录按 `MINIMAX_DATA_DIR` → `MAVIS_DATA_DIR` → `~/.minimax` 解析；Pi 式归属检查，不动非 CCS 所有的同名 skill）
 - Claude Desktop 3P：`<local-app-data>\Claude-3p\local-agent-mode-sessions\skills-plugin\{org}\{account}\skills\<name>`（Junction）+ manifest.json 条目（`creatorType:"user"`, `syncManaged:false`, `enabled:true`）+ `cc-switch-managed.json`（管理标记）

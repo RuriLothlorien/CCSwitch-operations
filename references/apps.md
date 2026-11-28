@@ -1,4 +1,4 @@
-# 十六大受管应用矩阵（CCS 4.0.38）
+# 十八大受管应用矩阵（CCS 4.0.44）
 
 路径均使用可移植写法：`~` 在 Windows 上等同于 `%USERPROFILE%`；macOS/Linux 为 `$HOME`。
 
@@ -20,6 +20,8 @@
 | dsh | 累加 | CCS `dshConfigDir`、`DSH_HOME` 或 `~/.dsh`；profiles 下的 `cordis.patch.yml`、`.credentials.yaml` | `<dsh-home>/skills`（`enabled_dsh`） | `<dsh-home>/AGENTS.md` | web/desktop/headless/acp profile patches（stdio/HTTP，`enabled_dsh`） | 无 |
 | copilot | 累加 | `COPILOT_HOME` 或 `~/.copilot`；BYOK 供应商在 `providers.json` | `<copilot-home>/skills`（`enabled_copilot`） | `<copilot-home>/copilot-instructions.md` | `<copilot-home>/mcp-config.json`（`enabled_copilot`） | 无；卡片永不进 CCS 路由 |
 | workbuddy | 累加 | `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`；供应商平铺在 `models.json` | `<workbuddy-home>/skills`（`enabled_workbuddy`） | 账号目录下的 `MEMORY.md`（`user-<uid>-<scope>`） | `<workbuddy-home>/mcp.json`（`enabled_workbuddy`） | 无 |
+| codebuddy | 累加（4.0.41+） | `CODEBUDDY_CONFIG_DIR` 或 `~/.codebuddy`；供应商在 `models.json`（**必须严格 JSON**，带注释或尾逗号会被整份忽略），`custom-local:` 前缀；桌面版与 CLI 共用一套 | `<codebuddy-home>/skills`（`enabled_codebuddy`） | `<codebuddy-home>/CODEBUDDY.md` | `<codebuddy-home>/.mcp.json`（回退 `mcp.json`、`.codebuddy.json`，只读一个、不合并；`enabled_codebuddy`） | 无 |
+| zcode | 累加（4.0.44+） | 设置目录或 `~/.zcode`；供应商在 `v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），**CCS 不写 `v2/config.json` 的 provider 字段** | `<zcode-home>/skills`（`enabled_zcode`） | `<zcode-home>/AGENTS.md` | `<zcode-home>/cli/config.json` 顶层 `mcp.servers`（`type: stdio/sse/http`；`apps.zcode` 是唯一开关） | 无 |
 
 ## 模式说明
 
@@ -41,9 +43,9 @@
 - **Tencent WorkBuddy（4.0.31+，`workbuddy`）**：数据目录按 `WORKBUDDY_CONFIG_DIR` → `~/.workbuddy` 解析。供应商被**平铺**成 `models.json` 里一条条模型（每条自带 url/apiKey，无供应商层级），用 `ccSwitchProviderId` 标记归属；菜单显示为 `名称:模型ID`，同一模型 ID 只能属于一张卡。只支持 OpenAI Chat Completions 格式。官方卡只绑定授权中心账号，不写 `models.json`；WorkBuddy 自己加的模型和连接器管理的 MCP 条目原样保留。**切换账号前必须完全退出 WorkBuddy（含托盘/菜单栏）**，否则它会把当前登录写回去。全局提示词写账号目录（`user-<uid>-<scope>`，缺省 scope 为 `personal`，已登出时为数据根）下的 `MEMORY.md`，不是 `AGENTS.md`。会话可列举但终端不能恢复；provider-* 命令必须拒绝。
 - **MiniMax Code（mcode，3.20.4+）**：数据目录按 `MINIMAX_DATA_DIR` → `MAVIS_DATA_DIR` → `~/.minimax` 解析；默认模型、登录、云端功能与会话删除都归 MiniMax 自己，CCS 不参与本地代理、故障转移、托盘、通用配置与 Profiles。MCP/Skills 对 mcode 默认关闭（`enabled_mcode=0`），手动打开前 CCS 不写 `~/.minimax`；供应商是 YAML `custom_provider` 条目（本技能不支持编辑，请走 CCS 界面），本技能只管理它的提示词、Skills 与 MCP 启用标志。
 
-## 插件页（CCS 4.0.36+）
+## 插件页（CCS 4.0.36+；4.0.40 起含 Antigravity）
 
-「插件」页面只覆盖下列 6 个应用，其余应用没有插件概念，不要试图给它们写插件条目：
+「插件」页面只覆盖下列 7 个应用，其余应用（含 CodeBuddy、ZCode）没有插件概念，不要试图给它们写插件条目：
 
 | 应用 | 安装/启用/更新/卸载 | 插件市场（`[marketplaces]`） |
 | --- | --- | --- |
@@ -53,10 +55,12 @@
 | mcode | 支持 | 不支持 |
 | openclaw | 支持 | 不支持 |
 | pi | 支持 | 不支持 |
+| agy | 支持（4.0.40+） | 不支持 |
 
-- **Codex 插件写入面**：停用/启用插件**只改** `config.toml` 里 `[plugins."<插件>@<市场>"]` 的 `enabled` 布尔值，该表其余字段、同文件其它表与注释逐字节保留。插件市场写在 `[marketplaces.<市场>]` 里（含 `source_type`、`source` 等字段，本地源形如 `source = '\\?\C:\...'`）。
+- **只改 `enabled`**：停用/启用插件**只改**该应用配置里 `[plugins."<插件>@<市场>"]` 的 `enabled` 布尔值，该表其余字段、同文件其它表与注释逐字节保留。插件市场写在 `[marketplaces.<市场>]` 里（含 `source_type`、`source` 等字段，本地源形如 `source = '\\?\C:\...'`）。
 - **`[plugins]` 与 `[marketplaces]` 属于 live 段**：它们只应存在于 live `config.toml`，绝不能出现在供应商卡的 `settings_config.config` 里；反过来，**任何 repair 都不得把它们从 live 配置中删除**（`repair --mode live-only` 因此只允许 `--target provider`）。
 - 本技能不提供插件增删命令：插件属于 CCS 界面管理的结构化数据，直接改库会与 `[plugins.*]` 的 live 状态脱节。需要核对一致性时用 `doctor --audit`。
+- **4.0.39 起不再给没装的应用建空目录**（`~/.codex`、`~/.grok` 等）；只装 Codex 桌面版时改用桌面版自带 CLI 判定，不再误报「未安装」。所以「目录存在」不再等于「应用在用 CCS 管的插件」。
 
 ## 技能仓库（CCS 4.0.34+）
 
