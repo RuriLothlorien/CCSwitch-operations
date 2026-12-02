@@ -75,6 +75,15 @@ try:
 except ImportError:  # Python 3.8-3.10
     import tomli as tomllib
 
+# PyYAML is not in the standard library. The DeepSeek Harness audit below uses
+# it when present; without it the helper falls back to a conservative text scan
+# and says so, instead of guessing at YAML structure (guessing is what made
+# earlier revisions flag valid files).
+try:
+    import yaml
+except ImportError:  # optional dependency
+    yaml = None
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -215,7 +224,26 @@ def _is_sub_section(section, header):
 
 
 def connect(db_path):
+    """Open the database for writing.
+
+    Every caller of this function mutates something. Audits and checks must use
+    `connect_readonly` instead, so a read cannot create a `-wal` file, take a
+    lock, or trip over a database CC Switch currently has open.
+    """
     con = sqlite3.connect(str(db_path))
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def connect_readonly(db_path):
+    """Open the database read-only.
+
+    `mode=ro` also stops SQLite from creating `-wal`/`-shm` files next to a
+    database it was only asked to inspect, which matters because CC Switch
+    4.0.40+ runs the main database in WAL mode.
+    """
+    path = Path(db_path)
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
@@ -234,7 +262,7 @@ def db_schema_version(db_path):
     if not path.exists():
         return None
     try:
-        con = connect(path)
+        con = connect_readonly(path)
         try:
             return con.execute("PRAGMA user_version").fetchone()[0]
         finally:
@@ -368,9 +396,49 @@ def _flag_summary(row, flag_cols):
     return " ".join(f"{app}={row[col]}" for app, col in flag_cols)
 
 
+def _unreadable_reason(raw):
+    """Why a stored `server_config` / `settings_config` cannot be used, or None."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+    except Exception as exc:
+        return f"it does not parse as JSON ({type(exc).__name__})"
+    if not isinstance(obj, dict):
+        return f"its top-level JSON value is {type(obj).__name__}, not an object"
+    return None
+
+
+def _refuse_unreadable_mcp_row(raw, name, override_flag, forced):
+    """Refuse to overwrite or toggle a row CC Switch 4.0.37+ treats as unreadable.
+
+    SKILL.md tells operators such a row is preserved and must be deleted
+    explicitly. Writing over it would silently destroy whatever the user still
+    has there, and flipping its flags would produce an enabled entry CC Switch
+    cannot display. `--force` is the documented escape hatch.
+    """
+    reason = _unreadable_reason(raw)
+    if reason is None:
+        return
+    message = (
+        f"mcp_servers[{name}] is an unreadable entry: {reason}. "
+        "CC Switch 4.0.37+ keeps such a row as-is, cannot edit or enable it, and "
+        "skips it in failover. Deleting it is the only supported change; writing "
+        f"over it is refused here so nothing is lost. Pass {override_flag} to "
+        "overwrite anyway"
+    )
+    if forced:
+        print(f"[WARN] {message} (overwriting because {override_flag} was given)")
+        return
+    raise SystemExit(message)
+
+
 def cmd_mcp_upsert(args):
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path, ("config", "common"))
+    run_preflight(args, cc_home, db_path, command="mcp-upsert")
     cfg = read_text(args.config_file) if args.config_file else args.config
     json.loads(cfg)
     desc = read_text(args.description_file) if args.description_file else (args.description or "")
@@ -382,8 +450,14 @@ def cmd_mcp_upsert(args):
     col_names = [col for _, col in flag_cols]
     values = _flag_values(args, flag_cols)
     notes = _unavailable_flag_notes("mcp_servers", flag_cols, args)
-    existing = cur.execute("SELECT id FROM mcp_servers WHERE name=?", (args.name,)).fetchone()
+    existing = cur.execute(
+        "SELECT id, server_config FROM mcp_servers WHERE name=?", (args.name,)
+    ).fetchone()
     warn = None
+    if existing:
+        _refuse_unreadable_mcp_row(
+            existing["server_config"], args.name, "--force", getattr(args, "force", False)
+        )
     if existing and col_names:
         prev = cur.execute(
             f"SELECT {', '.join(col_names)} FROM mcp_servers WHERE name=?", (args.name,)
@@ -422,7 +496,7 @@ def cmd_mcp_upsert(args):
 
 def cmd_prompt_set(args):
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path, ())
+    run_preflight(args, cc_home, db_path, command="prompt-set")
     content = read_text(args.content_file) if args.content_file else (args.content or "")
     if args.app_type == "mcode":
         size = len(content.encode("utf-8"))
@@ -465,7 +539,7 @@ def cmd_skill_upsert(args):
     desc = read_text(args.description_file) if args.description_file else args.description
     directory = args.directory or args.name
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path, ())
+    run_preflight(args, cc_home, db_path, command="skill-upsert")
     skills_root, _skills_source = resolve_skills_root(cc_home)
     source_dir = skills_root / directory
     source = source_dir / "SKILL.md"
@@ -917,8 +991,31 @@ def workbuddy_prompt_dir(home):
 
 
 def dsh_profile_paths(home):
+    """Every profile patch file under a DSH home.
+
+    DSH treats `profiles/` as the home of *every* profile: `PROFILES_DIR =
+    "profiles"` with `PROFILE_PATCH_FILENAME = "cordis.patch.yml"` in
+    `@deepseek-ai/dsh-app-boot/profile`, and a profile may be created with any
+    name the user picks. A hardcoded web/desktop/headless/acp list therefore
+    skipped user-made profiles that point at the same broken provider, so this
+    enumerates the directory and keeps the four known names in place as the
+    fallback for a home that does not exist yet.
+    """
     base = Path(home) / "profiles"
     paths = [base / "web" / "cordis.patch.yml", base / "desktop" / "cordis.patch.yml"]
+    discovered = []
+    try:
+        for child in sorted(base.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if child.name == "node_modules":
+                continue
+            candidate = child / "cordis.patch.yml"
+            if candidate.exists():
+                discovered.append(candidate)
+    except OSError:
+        discovered = []
+    paths.extend(discovered)
     for name in ("headless", "acp"):
         path = base / name / "cordis.patch.yml"
         if path.exists():
@@ -1377,31 +1474,66 @@ DSH_REASONING_EFFORT_LEVELS = (
 )
 
 
-def normalize_reasoning_efforts(value):
-    """Mirror CCS 4.0.38 `normalize_reasoning_efforts` (#9785).
+def normalize_reasoning_efforts(value, where="reasoningEfforts"):
+    """Normalize a `reasoningEfforts` map without silently losing meaning.
 
     `llm-pi-ai` accepts `false`, or a non-empty map keyed by
     [`DSH_REASONING_EFFORT_LEVELS`] whose values are `string | null`. YAML 1.1
     parsers turn an unquoted `off: null` into the boolean key `false`, and DSH
-    then rejects the whole provider block over that one bad entry, which is why
-    every third-party provider disappears. Map `"false"` back to `"off"` when
-    `"off"` is absent, and drop unknown keys or invalid value types.
+    then refuses the whole provider block, which is why every third-party
+    provider disappears (#9785). Renaming that key back to `off` is lossless,
+    so it is applied and reported.
 
-    Returns ``None`` when nothing usable is left, so the caller removes the key.
+    Everything else — an unknown level name, a value that is not a string or
+    null, a value that is not a map at all — cannot be repaired without
+    guessing what the author meant. Those raise instead of being dropped,
+    because a silently trimmed map is how a working config turns into one that
+    DSH refuses for a different reason later.
+
+    Returns ``(normalized, changes)`` where `changes` lists human-readable
+    notes for the caller to print.
     """
+    changes = []
     if value is False:
-        return False
+        return False, changes
     if not isinstance(value, dict):
-        return None
+        raise SystemExit(
+            f"{where} must be false or a map of "
+            f"{'/'.join(DSH_REASONING_EFFORT_LEVELS)}, not "
+            f"{type(value).__name__}; DSH refuses the whole provider block otherwise"
+        )
     normalized = {}
     for key, entry in value.items():
+        if key is False or key == "false":
+            if "off" in normalized:
+                changes.append(
+                    "dropped a second 'off' entry ('false' key already mapped to 'off')"
+                )
+                continue
+            changes.append(
+                "renamed key 'false' to 'off' (a YAML 1.1 parser turned an unquoted "
+                "`off` into a boolean; #9785)"
+            )
+            key = "off"
+        if not isinstance(key, str) or key not in DSH_REASONING_EFFORT_LEVELS:
+            raise SystemExit(
+                f"{where} level {key!r} is not one of "
+                f"{'/'.join(DSH_REASONING_EFFORT_LEVELS)}; DSH refuses the block. "
+                "Fix the level name instead of letting it be dropped"
+            )
         if not (isinstance(entry, str) or entry is None):
-            continue
-        if key in DSH_REASONING_EFFORT_LEVELS:
-            normalized[key] = entry
-        elif key == "false" and "off" not in normalized:
-            normalized["off"] = entry
-    return normalized or None
+            raise SystemExit(
+                f"{where}.{key} is {type(entry).__name__}, not a string or null; "
+                "DSH refuses the block. Give the wire value to send, or use null "
+                "for 'off'"
+            )
+        normalized[key] = entry
+    if not normalized:
+        raise SystemExit(
+            f"{where} is an empty map; DSH refuses it — declare a thinking level "
+            "or set reasoningEfforts to false"
+        )
+    return normalized, changes
 
 
 def _dsh_native_provider(provider_id, config, credentials_text):
@@ -1463,23 +1595,73 @@ def _dsh_native_provider(provider_id, config, credentials_text):
             )
         if allowed_input:
             model["input"] = allowed_input
-        reasoning = model.pop("reasoning", None)
-        if reasoning is False:
-            model["reasoningEfforts"] = False
-        else:
-            if "reasoningEfforts" in model:
-                normalized = normalize_reasoning_efforts(model["reasoningEfforts"])
-                if normalized is None:
-                    model.pop("reasoningEfforts", None)
-                else:
-                    model["reasoningEfforts"] = normalized
-            if reasoning is True and "reasoningEfforts" not in model:
-                model["reasoningEfforts"] = {
-                    "off": None, "low": "low", "medium": "medium", "high": "high"
-                }
+        _dsh_apply_reasoning(model, f"model {model_id!r}")
         models.append(model)
     native["models"] = models
+
+    overrides = native.get("modelOverrides")
+    if isinstance(overrides, dict):
+        for model_id, override in overrides.items():
+            if isinstance(override, dict):
+                _dsh_apply_reasoning(
+                    override, f"modelOverrides[{model_id}]", default=False
+                )
+
+    # Validate the candidate we are about to write, not the input we read: the
+    # normalization above can leave a map that DSH still refuses (empty, or
+    # offering nothing beyond 'off'), and that must fail here rather than turn
+    # into a provider that silently disappears after the next DSH start.
+    problems = []
+    for model in native["models"]:
+        problems += _dsh_efforts_issues(
+            f"model {model.get('id')!r}",
+            model.get("reasoningEfforts"),
+            "reasoningEfforts" in model,
+        )
+    if isinstance(overrides, dict):
+        for model_id, override in overrides.items():
+            if isinstance(override, dict):
+                problems += _dsh_efforts_issues(
+                    f"modelOverrides[{model_id}]",
+                    override.get("reasoningEfforts"),
+                    "reasoningEfforts" in override,
+                )
+    if problems:
+        raise SystemExit(
+            "refusing to write a DSH provider DSH would reject:\n  "
+            + "\n  ".join(problems)
+        )
     return native, credentials_text
+
+
+def _dsh_apply_reasoning(model, where, default=True):
+    """Normalize one model's `reasoning`/`reasoningEfforts` pair in place."""
+    reasoning = model.pop("reasoning", None)
+    if reasoning is False:
+        model["reasoningEfforts"] = False
+        return
+    if "reasoningEfforts" in model:
+        normalized, changes = normalize_reasoning_efforts(
+            model["reasoningEfforts"], where=f"{where} reasoningEfforts"
+        )
+        for change in changes:
+            print(f"[WARN] DSH {where}: {change}")
+        if normalized is None:
+            model.pop("reasoningEfforts", None)
+            print(
+                f"[WARN] DSH {where}: reasoningEfforts had no usable entry, so the "
+                "key was removed and the installed catalog's capability applies"
+            )
+        else:
+            model["reasoningEfforts"] = normalized
+    if default and reasoning is True and "reasoningEfforts" not in model:
+        model["reasoningEfforts"] = {
+            "off": None, "low": "low", "medium": "medium", "high": "high"
+        }
+        print(
+            f"[WARN] DSH {where}: reasoning was true without reasoningEfforts, so the "
+            "default four levels were written"
+        )
 
 
 def _dsh_db_upsert(con, provider_id, config):
@@ -1539,7 +1721,7 @@ def cmd_provider_block(args):
     block = read_text(args.block_file) if args.block_file else (args.block or "")
     cc_home, db_path = resolve_paths(args)
     _reject_structured_provider_edit(getattr(args, "app_type", None))
-    run_preflight(args, cc_home, db_path)
+    run_preflight(args, cc_home, db_path, command="provider-block")
     con = connect(db_path)
     cur = con.cursor()
     provider_id = resolve_provider_id(cur, cc_home, args.app_type, args.provider_id)
@@ -1621,7 +1803,7 @@ def cmd_provider_block(args):
 def cmd_provider_env(args):
     cc_home, db_path = resolve_paths(args)
     _reject_structured_provider_edit(getattr(args, "app_type", None))
-    run_preflight(args, cc_home, db_path)
+    run_preflight(args, cc_home, db_path, command="provider-env")
     con = connect(db_path)
     cur = con.cursor()
     provider_id = resolve_provider_id(cur, cc_home, args.app_type, args.provider_id)
@@ -1658,7 +1840,7 @@ def cmd_provider_env(args):
 def cmd_provider_set_key(args):
     cc_home, db_path = resolve_paths(args)
     _reject_structured_provider_edit(getattr(args, "app_type", None))
-    run_preflight(args, cc_home, db_path)
+    run_preflight(args, cc_home, db_path, command="provider-set-key")
     con = connect(db_path)
     cur = con.cursor()
     provider_id = resolve_provider_id(cur, cc_home, args.app_type, args.provider_id)
@@ -1726,7 +1908,7 @@ def cmd_dsh_provider_get(args):
 
 def cmd_dsh_provider_set(args):
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path)
+    run_preflight(args, cc_home, db_path, command="dsh-provider-set")
     _require_dsh_schema(db_path)
     home, home_source = resolve_dsh_home(args, cc_home=cc_home)
     print(f"dsh_home: {home} ({home_source})")
@@ -1797,7 +1979,7 @@ def cmd_dsh_provider_set(args):
 
 def cmd_dsh_provider_remove(args):
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path)
+    run_preflight(args, cc_home, db_path, command="dsh-provider-remove")
     _require_dsh_schema(db_path)
     home, home_source = resolve_dsh_home(args, cc_home=cc_home)
     print(f"dsh_home: {home} ({home_source})")
@@ -1866,7 +2048,7 @@ def cmd_set_flags(args):
     if not updates:
         raise SystemExit("provide at least one flag with 0 or 1 (e.g. --claude 1 --codex 0)")
     cc_home, db_path = resolve_paths(args)
-    run_preflight(args, cc_home, db_path, ())
+    run_preflight(args, cc_home, db_path, command="set-flags")
     con = connect(db_path)
     cur = con.cursor()
     cols = table_columns(con, args.table)
@@ -1888,9 +2070,20 @@ def cmd_set_flags(args):
             "4.0.41+ (schema v28), enabled_zcode needs 4.0.44+ (schema v29), "
             "enabled_mcode needs 3.20.4+)"
         )
-    row = cur.execute(f"SELECT name FROM {args.table} WHERE name=?", (args.name,)).fetchone()
+    wants_on = any(updates.get(col) for col in updates)
+    selected = "name, server_config" if args.table == "mcp_servers" else "name"
+    row = cur.execute(
+        f"SELECT {selected} FROM {args.table} WHERE name=?", (args.name,)
+    ).fetchone()
     if not row:
         raise SystemExit(f"{args.table} row not found: {args.name}")
+    if args.table == "mcp_servers" and wants_on:
+        # Turning an app on for a row CC Switch cannot read would create an
+        # enabled entry the panel cannot display or edit. Turning one off is
+        # allowed: that only removes exposure.
+        _refuse_unreadable_mcp_row(
+            row["server_config"], args.name, "--force", getattr(args, "force", False)
+        )
     sets = ", ".join(f"{col}=?" for col in updates)
     cur.execute(f"UPDATE {args.table} SET {sets} WHERE name=?", (*updates.values(), args.name))
     con.commit()
@@ -1905,7 +2098,7 @@ def cmd_set_flags(args):
 
 def cmd_check(args):
     _, db_path = resolve_paths(args)
-    con = connect(db_path)
+    con = connect_readonly(db_path)
     cur = con.cursor()
     hits = []
 
@@ -1980,10 +2173,18 @@ def cmd_check(args):
         )
         issues += collect_dsh_issues(dsh_dir)
         if issues:
-            print("[STRICT] structural issues:")
-            for iss in issues[:80]:
-                print("  -", iss)
-            raise SystemExit(2)
+            print(f"[STRICT] {len(issues)} finding(s):")
+            errors, warnings = report_issues(issues)
+            if errors:
+                print(
+                    f"[STRICT] {len(errors)} error(s); fix them or run 'repair' "
+                    f"({len(warnings)} warning(s) tolerated)"
+                )
+                raise SystemExit(2)
+            print(
+                f"[STRICT] no blocking errors; {len(warnings)} warning(s) reported "
+                "above (same list as 'doctor --audit')"
+            )
         print("[OK] strict structural checks passed")
 
 
@@ -2005,7 +2206,7 @@ def cmd_doctor(args):
     if not db_path.exists():
         print("[warn] database not found; run doctor after installing CC Switch")
         return
-    con = connect(db_path)
+    con = connect_readonly(db_path)
     cur = con.cursor()
     try:
         version = cur.execute("PRAGMA user_version").fetchone()[0]
@@ -2221,15 +2422,19 @@ def cmd_doctor(args):
     dsh_issues = collect_dsh_issues(dsh_dir_for_audit)
     issues += dsh_issues
     if issues:
-        print(f"structural issues: {len(issues)} (run 'doctor --audit' or 'check --strict' for details)")
+        _errors, _warnings = split_issues(issues)
+        print(
+            f"structural issues: {len(issues)} "
+            f"({len(_errors)} error(s), {len(_warnings)} warning(s)) "
+            "(run 'doctor --audit' or 'check --strict' for details)"
+        )
     else:
         print("structural issues: 0")
 
     if getattr(args, "audit", False):
         print("== audit ==")
         if issues:
-            for iss in issues[:80]:
-                print("  -", iss)
+            report_issues(issues)
         else:
             print("  no structural issues")
         unreadable = collect_unreadable_entries(db_path)
@@ -2240,49 +2445,66 @@ def cmd_doctor(args):
                 print(f"    {table}[{label}] id={row_id}: {reason}")
         else:
             print("  unreadable entries: 0")
-        con = connect(db_path)
-        panel_names = {
-            r["id"] for r in con.execute(
-                "SELECT id FROM mcp_servers WHERE enabled_codex=1"
-            )
-        }
-        live_names = set()
+        con = connect_readonly(db_path)
+        # Compare definitions, not just names. Two sides can list the same
+        # server and still disagree about command/args/url or the enabled flag,
+        # which is exactly the mismatch that produces "it is in the panel but
+        # Codex cannot start it".
+        # Keyed by the row id: CCS writes the panel id as the TOML section name
+        # ([mcp_servers.context7]); the row's `name` is only a display label
+        # ("@upstash/context7-mcp") and never appears in the card or the file.
+        panel = {}
+        try:
+            for r in con.execute(
+                "SELECT id, name, server_config FROM mcp_servers WHERE enabled_codex=1"
+            ):
+                definition = _mcp_definition(r["server_config"])
+                if definition is not None:
+                    panel[r["id"]] = definition
+        except sqlite3.OperationalError:
+            panel = {}
+        live = {}
         cfg_path = codex_config_path()
-        if cfg_path.exists():
-            live_names = {
-                path[1]
-                for h, path, _, _ in parse_sections(cfg_path.read_text(encoding="utf-8"))
-                if path and len(path) >= 2 and path[0] == "mcp_servers"
-            }
+        live_available = cfg_path.exists()
+        if live_available:
+            live = _codex_mcp_definitions(cfg_path.read_text(encoding="utf-8"))
         for r in con.execute(
             "SELECT id, name, settings_config FROM providers WHERE app_type='codex'"
         ):
             try:
-                cfg = json.loads(r["settings_config"] or "{}").get("config", "")
+                obj = json.loads(r["settings_config"] or "{}")
             except Exception:
                 # Unreadable row (CCS 4.0.37+): reported above, nothing to compare.
                 print(f"  provider[{r['name']}] mcp: skipped (unreadable settings_config)")
                 continue
+            if not isinstance(obj, dict):
+                print(
+                    f"  provider[{r['name']}] mcp: skipped (settings_config is "
+                    f"{type(obj).__name__}, not an object)"
+                )
+                continue
+            cfg = obj.get("config", "")
             if not isinstance(cfg, str):
                 cfg = ""
-            prov_names = {
-                path[1]
-                for h, path, _, _ in parse_sections(cfg)
-                if path and len(path) >= 2 and path[0] == "mcp_servers"
-            }
-            only_prov = sorted(prov_names - panel_names)
-            only_panel = sorted(panel_names - prov_names)
-            only_live = sorted(live_names - prov_names)
-            if only_prov or only_panel or only_live:
+            prov = _codex_mcp_definitions(cfg)
+            diffs = _mcp_definition_diffs(prov, panel, set(live), live_available)
+            if diffs:
                 print(f"  provider[{r['name']}] mcp mismatch:")
-                if only_prov:
-                    print(f"    provider-only: {only_prov}")
-                if only_panel:
-                    print(f"    panel-only: {only_panel}")
-                if only_live:
-                    print(f"    live-only: {only_live}")
+                for line in diffs:
+                    print(f"    {line}")
             else:
-                print(f"  provider[{r['name']}] mcp: consistent")
+                if live_available:
+                    print(
+                        f"  provider[{r['name']}] mcp: consistent "
+                        f"({len(prov)} server(s), card and panel agree; "
+                        f"{len(set(prov) & set(live))} present in the live config)"
+                    )
+                else:
+                    print(
+                        f"  provider[{r['name']}] mcp: consistent "
+                        f"({len(prov)} server(s), card and panel agree; "
+                        "no live Codex config to compare)"
+                    )
         con.close()
 
     if getattr(args, "compare_backup", None):
@@ -3459,87 +3681,225 @@ def _pair_instructions_markers(text):
     return text
 
 
-def dsh_reasoning_effort_issues(text, provider_id=None):
-    """Report `reasoningEfforts` maps DSH's `llm-pi-ai` schema would reject.
+_DshYamlLoader = None
 
-    CCS 4.0.38 (#9785) normalized the `false` key YAML 1.1 parsers produce for
-    an unquoted `off`, dropped unknown levels and non-`string | null` values.
-    Older CCS builds wrote those through, and DSH then discards the provider
-    block that carries one. This scans the raw YAML text so a profile written
-    by another tool still gets audited. Returns [] for text it cannot read.
+
+def dsh_yaml_loader():
+    """A loader whose implicit scalars match YAML 1.2 core, like DSH's own.
+
+    PyYAML's stock loaders apply YAML 1.1, where unquoted `off`/`on`/`yes`/`no`
+    are booleans. DSH parses `cordis.patch.yml` with
+    `yaml.JSON_SCHEMA.extend(JsExpr)`, so there `off` is the *string* `off`.
+    Auditing with a 1.1 loader would therefore report the very files that are
+    correct, which is the false-positive class this function exists to kill.
+    """
+    global _DshYamlLoader
+    if _DshYamlLoader is not None:
+        return _DshYamlLoader
+    base = yaml.SafeLoader
+
+    class DshCoreLoader(base):
+        pass
+
+    resolvers = {}
+    for first, entries in base.yaml_implicit_resolvers.items():
+        kept = [
+            (tag, regexp)
+            for tag, regexp in entries
+            if tag != "tag:yaml.org,2002:bool"
+        ]
+        if kept:
+            resolvers[first] = kept
+    core_bool = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
+    for first in "tTfF":
+        resolvers.setdefault(first, []).append(("tag:yaml.org,2002:bool", core_bool))
+    DshCoreLoader.yaml_implicit_resolvers = resolvers
+    _DshYamlLoader = DshCoreLoader
+    return DshCoreLoader
+
+
+def dsh_yaml_problem(text):
+    """Parse a profile patch the way DSH does, or say why nothing can be judged.
+
+    Returns `(data, None)` on success and `(None, reason)` otherwise. Every
+    later layer depends on this one: a file that does not parse has no field
+    schema to check, so the audit must stop instead of reporting text guesses.
+    """
+    if yaml is None:
+        return None, (
+            "reasoningEfforts was not audited: PyYAML is missing "
+            "(pip install pyyaml), and guessing from the raw text is what "
+            "produced the old false positives"
+        )
+    try:
+        data = yaml.load(text, Loader=dsh_yaml_loader())  # noqa: S506 - SafeLoader base
+    except yaml.YAMLError as exc:
+        detail = str(exc).splitlines()[0].strip() if str(exc) else ""
+        return None, f"reasoningEfforts was not audited: YAML does not parse ({detail})"
+    return data, None
+
+
+def _dsh_efforts_issues(where, efforts, present):
+    """Layer 2 (field schema) then layer 3 (model semantics) for one value.
+
+    Layer 2 mirrors `llm-pi-ai`: `false`, or a map keyed by a thinking level
+    with `string | null` values. Layer 3 mirrors `resolveModelReasoning`, which
+    additionally refuses an empty map, an `off`-only map, an empty string wire
+    value, and a valueless entry for any level but `off`.
+    """
+    levels = "/".join(DSH_REASONING_EFFORT_LEVELS)
+    if efforts is False:
+        return []
+    if efforts is None:
+        if not present:
+            return []
+        return [
+            f"{where} reasoningEfforts is empty; declare the offered levels, set it "
+            "to false for a non-reasoning model, or omit it to keep the catalog's "
+            "capability"
+        ]
+    if not isinstance(efforts, dict):
+        return [
+            f"{where} reasoningEfforts is {type(efforts).__name__}, not false and not a "
+            f"map of {levels}"
+        ]
+    if not efforts:
+        return [
+            f"{where} reasoningEfforts is an empty map; DSH refuses it — declare a "
+            "thinking level or set reasoningEfforts to false"
+        ]
+    issues = []
+    for key, value in efforts.items():
+        if key is False or key == "false":
+            issues.append(
+                f"{where} reasoningEfforts key 'false' (a YAML 1.1 parser rewrote an "
+                "unquoted `off` into a boolean); DSH refuses the whole provider block "
+                "— rewrite it as 'off' (#9785)"
+            )
+            continue
+        if not isinstance(key, str) or key not in DSH_REASONING_EFFORT_LEVELS:
+            issues.append(
+                f"{where} reasoningEfforts level {key!r} is not one of {levels}; DSH "
+                "refuses the block (#9785)"
+            )
+            continue
+        if value is None:
+            if key == "off":
+                continue
+            issues.append(
+                f"{where} reasoningEfforts.{key} has no value to send; only 'off' may "
+                "leave it empty"
+            )
+            continue
+        if not isinstance(value, str):
+            issues.append(
+                f"{where} reasoningEfforts.{key} is {type(value).__name__}, not a "
+                "string or null; DSH refuses the block (#9785)"
+            )
+            continue
+        if not value:
+            issues.append(
+                f"{where} reasoningEfforts.{key} is an empty string; DSH refuses the block"
+            )
+            continue
+    beyond_off = any(
+        isinstance(level, str) and level != "off" for level in efforts
+    )
+    if not issues and not beyond_off:
+        issues.append(
+            f"{where} reasoningEfforts offers no level beyond 'off'; declare a thinking "
+            "level or set reasoningEfforts to false"
+        )
+    return issues
+
+
+def dsh_reasoning_effort_issues(text, provider_id=None):
+    """Report `reasoningEfforts` maps DSH's `llm-pi-ai` would refuse.
+
+    Three layers, in the order DSH applies them, so a message names the layer
+    that failed instead of blaming the syntax for a semantic problem:
+
+    1. YAML: parse with DSH's schema family. Unparseable text is one issue.
+    2. Field schema: `false`, or a level-keyed map of `string | null`.
+    3. Model semantics: `resolveModelReasoning`'s extra refusals.
+
+    Both `models` and `modelOverrides` are covered, on every profile.
     """
     if not text:
         return []
-    issues = []
-    lines = text.splitlines()
-    current = None
-    in_efforts = False
-    efforts_indent = 0
-    for idx, line in enumerate(lines):
-        if not _meaningful(line):
-            continue
-        indent = _line_indent(line)
-        stripped = line.strip()
-        if indent <= 6 and stripped.endswith(":") and not stripped.startswith("-"):
-            current = stripped[:-1].strip('"').strip("'")
-            in_efforts = False
-            continue
-        if in_efforts and indent <= efforts_indent:
-            in_efforts = False
-        if re.match(r"^reasoningEfforts:\s*(.*)$", stripped):
-            value = stripped.split(":", 1)[1].strip()
-            if value in ("false", "true"):
-                in_efforts = False
+    data, problem = dsh_yaml_problem(text)
+    if problem:
+        issues = [problem]
+    else:
+        issues = []
+        if not isinstance(data, list):
+            issues.append(
+                "the patch layer is not a YAML array of entries; DSH expects a list"
+            )
+            data = []
+        for entry in data:
+            if not isinstance(entry, dict):
                 continue
-            if value and value not in ("{}", "null", "~"):
-                if value.startswith("{") or not value.startswith("{"):
-                    issues.append(
-                        f"line {idx + 1}: flow/unsupported reasoningEfforts "
-                        f"({value!r}); DSH needs a block map keyed by "
-                        f"{'/'.join(DSH_REASONING_EFFORT_LEVELS)}"
+            config = entry.get("config")
+            if not isinstance(config, dict):
+                continue
+            providers = config.get("providers")
+            if not isinstance(providers, dict):
+                continue
+            for route, profile in providers.items():
+                if not isinstance(profile, dict):
+                    continue
+                models = profile.get("models")
+                if isinstance(models, dict):
+                    pairs = list(models.items())
+                elif isinstance(models, list):
+                    pairs = [
+                        (m.get("id", "?"), m) for m in models if isinstance(m, dict)
+                    ]
+                else:
+                    pairs = []
+                for model_id, model in pairs:
+                    if not isinstance(model, dict):
+                        continue
+                    issues += _dsh_efforts_issues(
+                        f"provider {route}/models[{model_id}]",
+                        model.get("reasoningEfforts"),
+                        "reasoningEfforts" in model,
                     )
-                continue
-            in_efforts = True
-            efforts_indent = indent
-            continue
-        if in_efforts:
-            key, _, raw = stripped.partition(":")
-            key = key.strip().strip('"').strip("'")
-            raw = raw.strip()
-            if key == "false":
-                issues.append(
-                    f"line {idx + 1}: reasoningEfforts key 'false' (YAML 1.1 turned "
-                    "an unquoted `off` into a boolean); DSH rejects the whole provider "
-                    "block — rewrite it as 'off' (#9785)"
-                )
-            elif key not in DSH_REASONING_EFFORT_LEVELS:
-                issues.append(
-                    f"line {idx + 1}: reasoningEfforts level {key!r} is not one of "
-                    f"{'/'.join(DSH_REASONING_EFFORT_LEVELS)}; DSH drops it (#9785)"
-                )
-            elif raw not in ("null", "~", "") and not (
-                raw.startswith('"') or raw.startswith("'")
-            ):
-                issues.append(
-                    f"line {idx + 1}: reasoningEfforts value {raw!r} is not a string or "
-                    "null; DSH drops it (#9785)"
-                )
+                overrides = profile.get("modelOverrides")
+                if isinstance(overrides, dict):
+                    for model_id, model in overrides.items():
+                        if not isinstance(model, dict):
+                            continue
+                        issues += _dsh_efforts_issues(
+                            f"provider {route}/modelOverrides[{model_id}]",
+                            model.get("reasoningEfforts"),
+                            "reasoningEfforts" in model,
+                        )
     if provider_id:
         issues = [f"dsh provider[{provider_id}]: {iss}" for iss in issues]
     return issues
 
 
 def collect_dsh_issues(dsh_dir):
-    """Audit every DSH profile patch file for invalid reasoningEfforts (#9785)."""
+    """Audit every DSH profile patch file for invalid reasoningEfforts (#9785).
+
+    An unreadable profile is reported rather than skipped: silently dropping it
+    is the same failure mode as an unreadable database row.
+    """
     issues = []
     for path in dsh_profile_paths(dsh_dir):
         if not path.exists():
             continue
+        profile = path.parent.name
         try:
             text = path.read_text(encoding="utf-8-sig")
-        except Exception:
+        except Exception as exc:
+            issues.append(
+                f"dsh[{profile}]: cannot read {path.name} "
+                f"({type(exc).__name__}); this profile was not audited"
+            )
             continue
-        profile = path.parent.name
         for iss in dsh_reasoning_effort_issues(text):
             issues.append(f"dsh[{profile}]: {iss}")
     return issues
@@ -3557,7 +3917,7 @@ def collect_unreadable_entries(db_path):
     entries = []
     con = None
     try:
-        con = connect(db_path)
+        con = connect_readonly(db_path)
         cur = con.cursor()
         try:
             rows = cur.execute(
@@ -3622,13 +3982,194 @@ def collect_unreadable_entries(db_path):
     return entries
 
 
+# Issue kinds, so a report can say what actually blocks a write. `error` means
+# the config is structurally broken and a write must stop; `warning` means the
+# state is worth knowing but CCS tolerates it. Before 1.8.1 both were printed
+# through the same channel and the exit code depended on the caller, so a
+# warning in `check --strict` failed the run while the same line in `doctor`
+# exited 0.
+ISSUE_ERROR = "error"
+ISSUE_WARNING = "warning"
+
+# Substrings that mark an issue as cosmetic or expected rather than blocking.
+_WARNING_MARKERS = (
+    "flow/unsupported",
+    "is not one of",
+    "key 'false'",
+    "not a string or null",
+    "has no value to send",
+    "is an empty string",
+    "offers no level beyond",
+    "is an empty map",
+    "top-level JSON value is",
+    "unreadable settings_config",
+    "unreadable server_config",
+    "was not audited",
+    "cannot read ",
+)
+
+
+def issue_severity(text):
+    """Classify one issue line as [`ISSUE_ERROR`] or [`ISSUE_WARNING`].
+
+    Unreadable rows and DSH reasoning-effort problems are reported as warnings
+    because CC Switch itself tolerates them: the row is kept, the provider is
+    skipped in failover, and the rest of the database still works. Structural
+    damage to a config that CCS rewrites — header order, live-only sections
+    inside a provider, marker pairs — is an error, because the next CCS write
+    propagates it.
+    """
+    lowered = str(text).lower()
+    for marker in _WARNING_MARKERS:
+        if marker.lower() in lowered:
+            return ISSUE_WARNING
+    return ISSUE_ERROR
+
+
+def split_issues(issues):
+    """Partition `issues` into `(errors, warnings)`."""
+    errors = []
+    warnings = []
+    for issue in issues:
+        if issue_severity(issue) == ISSUE_ERROR:
+            errors.append(issue)
+        else:
+            warnings.append(issue)
+    return errors, warnings
+
+
+def report_issues(issues, limit=80):
+    """Print issues grouped by severity; returns `(errors, warnings)`."""
+    errors, warnings = split_issues(issues)
+    for label, group in (("error", errors), ("warning", warnings)):
+        for issue in group[:limit]:
+            print(f"  [{label}] {issue}")
+        if len(group) > limit:
+            print(f"  [{label}] ... and {len(group) - limit} more")
+    return errors, warnings
+
+
+def _mcp_definition(raw):
+    """Comparable form of one stored MCP server definition.
+
+    Only the fields that decide *what actually starts* are kept: the command,
+    its arguments, a remote url, and the working directory. Deliberately not
+    compared:
+
+    - `type`: CC Switch 4.0 strips it when writing the Codex config, so the
+      panel keeps `stdio` while the provider card and the live file have none.
+    - `startup_timeout_sec` / `tool_timeout_sec`: the same number appears as
+      `120`, `120.0` and `"120"` depending on which side wrote it.
+    - `env` / `headers`: the provider card stores TOML literals, so a value of
+      `chrome,iab` is written as `"'chrome,iab'"`. Comparing them reports a
+      difference on every card that has an env block.
+
+    The live Codex file is rewritten by Codex itself (runtime paths, bundled
+    versions), so it is compared by server *name* only, never by definition.
+    """
+    try:
+        obj = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    body = obj.get("config") if isinstance(obj.get("config"), dict) else obj
+    definition = {}
+    for key in ("command", "url", "cwd"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            definition[key] = value.strip()
+    args = body.get("args")
+    if isinstance(args, list):
+        definition["args"] = [str(a) for a in args]
+    return definition
+
+
+def _describe_mcp(definition):
+    """Short human form: the command line, or the url, or `<empty>`."""
+    if not definition:
+        return "<no command or url>"
+    if definition.get("url"):
+        return definition["url"]
+    parts = [definition.get("command") or "?"] + list(definition.get("args") or [])
+    line = " ".join(parts)
+    if definition.get("cwd"):
+        line += f"  (cwd {definition['cwd']})"
+    return line
+
+
+def _codex_mcp_definitions(text):
+    """`{server: definition}` for the `[mcp_servers.*]` sections of Codex TOML.
+
+    parse_sections yields (header, path, index, body_lines), so the body is a
+    list of raw lines, not a string.
+    """
+    definitions = {}
+    if not isinstance(text, str):
+        return definitions
+    for header, path, _index, lines in parse_sections(text):
+        if not path or len(path) < 2 or path[0] != "mcp_servers":
+            continue
+        name = path[1]
+        if len(path) > 2:
+            # [mcp_servers.x.env] and friends do not change what starts.
+            continue
+        entry = {}
+        for raw in lines:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            key, sep, value = stripped.partition("=")
+            if not sep:
+                continue
+            key = key.strip().strip('"')
+            value = value.strip()
+            if key == "args" and value.startswith("["):
+                entry["args"] = [
+                    part.strip().strip('"').strip("'")
+                    for part in value.strip("[]").split(",")
+                    if part.strip()
+                ]
+            elif key in ("command", "url", "cwd"):
+                entry[key] = value.strip('"').strip("'")
+        definitions[name] = entry
+    return definitions
+
+
+def _mcp_definition_diffs(provider, panel, live_names, live_available=True):
+    """Differences between the provider card, the panel and the live config.
+
+    Provider-vs-panel is compared by definition, because both are CCS-owned
+    and a drift there means the card would install something else than what
+    the panel shows. The live file is Codex-owned and gets rewritten with
+    runtime paths, so there only its server *names* are compared.
+    """
+    lines = []
+    for name in sorted(set(provider) | set(panel) | set(live_names)):
+        if name in provider and name not in panel:
+            lines.append(f"{name}: in the provider card but not enabled in the panel")
+            continue
+        if name in panel and name not in provider:
+            lines.append(f"{name}: enabled in the panel but missing from the provider card")
+            continue
+        if live_available and name in provider and name not in live_names:
+            lines.append(f"{name}: enabled in the panel but absent from the live config")
+            continue
+        if provider.get(name) != panel.get(name):
+            lines.append(
+                f"{name}: provider card runs `{_describe_mcp(provider[name])}`, "
+                f"panel has `{_describe_mcp(panel[name])}`"
+            )
+    return lines
+
+
 def collect_structural_issues(
     cc_home, db_path, targets=("providers", "config", "common", "keys", "mcp-type")
 ):
     issues = []
     con = None
     try:
-        con = connect(db_path)
+        con = connect_readonly(db_path)
         cur = con.cursor()
         if "providers" in targets or "keys" in targets:
             try:
@@ -3651,9 +4192,18 @@ def collect_structural_issues(
                         "failover skips it"
                     )
                     continue
+                if not isinstance(obj, dict):
+                    issues.append(
+                        f"provider[{r['name']}] settings_config top-level JSON value is "
+                        f"{type(obj).__name__}, not an object: CC Switch keeps such a row "
+                        "as an unreadable entry, so it cannot be edited or enabled"
+                    )
+                    continue
                 try:
                     meta = json.loads(r["meta"] or "{}")
                 except Exception:
+                    meta = {}
+                if not isinstance(meta, dict):
                     meta = {}
                 if "keys" in targets and r["app_type"] == "codex":
                     for iss in codex_key_issues(obj, r["category"], meta.get("provider_type")):
@@ -3735,16 +4285,62 @@ def collect_structural_issues(
     return issues
 
 
-def run_preflight(args, cc_home, db_path, targets=("providers", "config", "common")):
-    if getattr(args, "force", False):
-        return []
+# Preflight targets per mutating command. A command that leaves this map out ran
+# no audit at all before 1.8.1 while SKILL.md promised every write was checked,
+# so the mapping is explicit here rather than defaulted at each call site.
+PREFLIGHT_TARGETS = {
+    "mcp-upsert": ("providers", "config", "common", "mcp-type"),
+    "prompt-set": ("providers", "config", "common"),
+    "skill-upsert": ("providers", "config", "common"),
+    "set-flags": ("providers", "config", "common"),
+    "provider-block": ("providers", "config", "common"),
+    "provider-env": ("providers", "config", "common"),
+    "provider-set-key": ("providers", "config", "keys", "common"),
+    "dsh-provider-set": ("providers", "config", "common"),
+    "dsh-provider-remove": ("providers", "config", "common"),
+    "repair": ("providers", "config", "common"),
+}
+
+
+def run_preflight(args, cc_home, db_path, targets=None, command=None, advisory=False):
+    """Audit the live config before a write, and stop on anything structural.
+
+    `targets` is normally taken from [`PREFLIGHT_TARGETS`] by command name, so
+    a new subcommand cannot accidentally pass `()` and claim to have audited
+    nothing. `--force` downgrades a stop into a printed warning instead of
+    skipping the audit, so the operator still sees what was ignored.
+
+    `advisory=True` prints the same findings but never stops. Only `repair`
+    uses it: repair is the command that fixes structural damage, so refusing
+    to run it while damage exists would be a deadlock.
+    """
+    if targets is None:
+        name = command or getattr(args, "command", None)
+        targets = PREFLIGHT_TARGETS.get(name, ("providers", "config", "common"))
     issues = collect_structural_issues(cc_home, db_path, targets)
-    if issues:
-        print("[PREFLIGHT] structural issues found; run 'repair' or pass --force to override:")
-        for iss in issues[:50]:
-            print("  -", iss)
-        raise SystemExit(2)
-    return issues
+    if not issues:
+        return issues
+    errors, warnings = split_issues(issues)
+    forced = getattr(args, "force", False)
+    print(
+        f"[PREFLIGHT] {len(issues)} finding(s) in {', '.join(targets)}: "
+        f"{len(errors)} error(s), {len(warnings)} warning(s)"
+    )
+    report_issues(issues, limit=50)
+    if not errors:
+        print("[PREFLIGHT] no blocking error; warnings do not stop the write")
+        return issues
+    if forced:
+        print("[PREFLIGHT-FORCED] continuing despite the errors because --force was given")
+        return issues
+    if advisory:
+        print(
+            "[PREFLIGHT-ADVISORY] continuing: repair is the command that fixes these "
+            "findings, so it never blocks on them"
+        )
+        return issues
+    print("[PREFLIGHT] refusing to write; run 'repair' or pass --force to override")
+    raise SystemExit(2)
 
 
 def db_sidecars(db_path):
@@ -4090,6 +4686,7 @@ def cmd_repair(args):
     target = args.target
     if target == "provider":
         _reject_structured_provider_edit(getattr(args, "app_type", None))
+    run_preflight(args, cc_home, db_path, command="repair", advisory=True)
     if mode == "codex-catalog-path" and target != "config.toml":
         raise SystemExit("--mode codex-catalog-path only applies to --target config.toml")
     if mode == "live-only" and target == "config.toml":
@@ -4374,7 +4971,14 @@ def build_parser():
     p = argparse.ArgumentParser(description="CCS DB operations (portable, UTF-8 safe)")
     p.add_argument("--cc-home", help="CC Switch home dir (default: CC_SWITCH_HOME or ~/.cc-switch)")
     p.add_argument("--db", help="sqlite db path (default: <cc-home>/cc-switch.db)")
-    p.add_argument("--force", action="store_true", help="skip preflight structural checks")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "continue despite findings: preflight issues become warnings "
+            "instead of a stop, and an unreadable row may be overwritten"
+        ),
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add_bool_flags(sp):

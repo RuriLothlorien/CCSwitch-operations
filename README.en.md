@@ -49,6 +49,7 @@ This skill turns safe maintenance into one repeatable workflow:
 - A 4.0.28 route may intentionally keep the built-in `openai` selector and point `openai_base_url` at the local CC Switch router. This is a session-bucket contract, not the old keyless misroute; the `codex-0149` repair recognizes and preserves it.
 - Legacy 3.20.x behavior (missing-`model_provider` takeover routing, universal-sync child settings, proxy retry/timeout cross-writes, Kimi/DeepSeek presets) and the full 4.0 change list are in `references/migration.md`.
 - **4.0.39–4.0.44 highlights**: the **main database switched to WAL mode** (4.0.40) — a plain file copy of `cc-switch.db` drops whatever still sits in `-wal` and silently reverts to an older schema, so this skill takes snapshots through the SQLite backup API since v1.8.0; two new apps, **CodeBuddy** (4.0.41, schema v28) and **ZCode** (4.0.44, schema v29), bring the managed set to 18; **Antigravity accounts now belong to agy itself** (login, renewal and quota checks all happen in the agy terminal); the Plugins page grew from 6 apps to 7 (Antigravity added); backups gained a total-size cap `backup_max_total_mb`; and the skills source directory follows `skillStorageLocation` (`~/.agents/skills` when set to `unified`).
+- **v1.8.1 validation work (independent of any CCS version)**: the DeepSeek Harness thinking-level audit now **parses real YAML** instead of guessing from strings (which produced false positives on hand-written files that were perfectly legal) and checks three layers — YAML syntax, field schema, model semantics — across both `models` and `modelOverrides`. Writes **refuse** input that cannot be normalized losslessly rather than dropping keys silently, and validate the candidate result first. Findings are split into blocking errors and advisory warnings, so an unreadable row no longer fails an entire run; `repair` runs the audit in advisory mode and never blocks itself. Unreadable provider/MCP rows can no longer be overwritten or switched on by accident, inspection opens the database **read-only**, and `doctor --audit` compares MCP **definitions** (command, args, url, env, enabled flag) instead of only comparing names.
 - **4.0.36–4.0.38 highlights**: the new **Plugins page** (Claude Code, Codex, Grok Build, MiniMax Code, OpenClaw, Pi; the first three also manage marketplaces `[marketplaces]`, and disabling a Codex plugin only flips `enabled` under `[plugins."<plugin>@<marketplace>"]`); skill repositories now support **GitLab / Gitea / Forgejo** and **repositories that are not public** (tokens live in the OS credential manager and never travel with cloud sync); **unreadable provider/MCP entries are preserved as-is** (not editable or enableable, deletable on their own, skipped by failover); and the root cause behind **disappearing DeepSeek Harness providers is fixed** (a YAML tool rewrote the `off` reasoning level as `false`, which made DSH reject the whole provider block; 4.0.38 corrects it on read and write, `#9785`).
 - Proxy-managed OAuth cards (xAI OAuth / GitHub Copilot) are forced to `requires_openai_auth = false` (the local proxy injects the token); `check --strict` flags the wrong value, and `repair --mode codex-0149` fixes it early.
 - Run `python scripts/ccs_db.py doctor` to check the schema, each app's current mode (direct/route/stack), malformed state files, and the Codex auth-preservation guard before operating.
@@ -77,7 +78,7 @@ Every write follows a safe, verifiable flow:
 ### Security analysis
 
 - **Runs fully locally**: reads and writes only files under `~/.cc-switch` (or `CC_SWITCH_HOME`); no network calls, no telemetry, no external services.
-- **Minimal footprint and permissions**: standard-library Python only — zero third-party dependencies, nothing to install; normal operations need no admin rights and never touch system directories.
+- **Minimal footprint and permissions**: standard-library Python plus one optional dependency (PyYAML, only for the DeepSeek Harness YAML audit; without it that audit says so and everything else still runs); normal operations need no admin rights and never touch system directories.
 - **Safe-by-default writes**: backup → stop CCS → edit → validate → restart → re-check, so a running CCS cannot overwrite your changes from memory.
 - **Encoding-safe**: UTF-8-safe reads and writes prevent Chinese content from being corrupted into `?`; `check` scans for likely mojibake before and after changes.
 - **Read-only first**: `doctor` and `check` never modify anything — inspect the environment before changing it.
@@ -143,7 +144,7 @@ ccswitch://v1/import?resource=skill&repo=RuriLothlorien/CCSwitch-operations&bran
 
 ## Usage
 
-Requires **Python 3.11+** (bundled `tomllib`, recommended); Python 3.8–3.10 needs [tomli](https://pypi.org/project/tomli/) installed first (the only optional third-party dependency — everything else is standard library).
+Requires **Python 3.11+** (bundled `tomllib`, recommended); Python 3.8–3.10 needs [tomli](https://pypi.org/project/tomli/) installed first. One dependency is optional: **PyYAML** (`pip install pyyaml`), used only by the DeepSeek Harness `reasoningEfforts` audit so it can parse the file by real YAML rules instead of guessing from strings. Without it those commands say the audit did not run, everything else keeps working, and nothing falls back to string guessing.
 
 ```bash
 # Discover the environment (paths, schema, per-app mode: direct/route/stack)
@@ -154,8 +155,10 @@ python scripts/ccs_db.py check
 python scripts/ccs_db.py check --strict      # structural safety (MCP semantics / markers / header order / live-only / Codex routing & keys / MCP type)
 python scripts/ccs_db.py doctor --audit      # three-way consistency audit + per-app modes
 
-# Write commands run an automatic preflight; broken configs are refused
-# (put --force before the subcommand to override)
+# Write commands run an automatic preflight, scoped to what each one writes:
+# blocking problems refuse the write, warnings (unreadable rows, invalid DSH
+# thinking levels, ...) are printed only. Put --force before the subcommand to
+# downgrade a block into a printed warning.
 python scripts/ccs_db.py repair --target config.toml --mode header-order   # dry-run
 python scripts/ccs_db.py repair --target provider --mode codex-0149        # dry-run: migrate legacy openai_base_url misroutes
 python scripts/ccs_db.py repair --target provider --mode codex-key         # dry-run: restore a key wiped by CCS #7434
@@ -186,10 +189,10 @@ Set `CC_SWITCH_HOME` to override the CC Switch home directory (default: `~/.cc-s
 To package the skill into a distributable zip (for example to install it in CC Switch or share it manually):
 
 ```bash
-python scripts/build-zip.py --version 1.8.0
+python scripts/build-zip.py --version 1.8.1
 ```
 
-Output: `dist/CCSwitch-operations-v1.8.0.zip`.
+Output: `dist/CCSwitch-operations-v1.8.1.zip`.
 
 ## License
 

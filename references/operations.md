@@ -14,17 +14,30 @@ S="$(dirname "$0")/scripts/ccs_db.py"              # 在技能目录内执行时
 
 ## 备份
 
+数据库**必须**用内置脚本的 `snapshot`，不要直接复制 `cc-switch.db`：
+
+```powershell
+python $S snapshot                       # 写到 $CC_HOME/snapshots/<时间戳>/cc-switch.db
+```
+
+```bash
+python "$S" snapshot
+```
+
+CCS 4.0.40 起主库运行在 WAL 模式，最新写入可能还在 `-wal` 文件里。`Copy-Item` / `cp` 只复制主文件，得到的副本会静默退回旧 schema 并丢掉最近的改动（v1.8.0 之前的 `snapshot` 也有这个问题，v1.8.0 起已改用 SQLite 在线备份 API，与 CCS 自己的做法一致）。恢复前可用 `python $S diff <快照目录>` 核对，它会打印 `schema user_version: backup=N current=M`，副本落后时直接告警。
+
+非数据库的普通配置文件仍可整份复制，但要和数据库分开处理：
+
 PowerShell：
 ```powershell
 $stamp='yyyyMMdd-<slug>'
 Copy-Item <文件> "<文件>.bak-$stamp" -Force
-Copy-Item "$CC_HOME\cc-switch.db" "$CC_HOME\backups\db_backup_$stamp.db" -Force
 ```
 
 bash：
 ```bash
 stamp="$(date +%Y%m%d)-<slug>"
-cp "$CC_HOME/cc-switch.db" "$CC_HOME/backups/db_backup_$stamp.db"
+cp <文件> "<文件>.bak-$stamp"
 ```
 
 ## 停 / 启 CCS
@@ -119,7 +132,7 @@ python scripts/ccs_db.py provider-set-key --app-type codex --key mcp_servers.foo
 python scripts/ccs_db.py provider-set-key --app-type codex --key web_search --remove
 ```
 
-`--value` 是 TOML 字面量（字符串需带引号，PowerShell 下用单引号包裹整个参数）。该命令会自动跑 preflight 并校验 TOML。`[agents].max_threads` 是 CCS 4.0.25+ 的 Codex 全局设置，不属于 provider card；`check --strict` 会拦截，应该在 Codex live 配置或 CCS 供应商表单里设置。
+`--value` 是 TOML 字面量（字符串需带引号，PowerShell 下用单引号包裹整个参数）。该命令会自动跑 preflight（含 `keys`）并校验 TOML。预检把发现分成致命（error）和提醒（warning）两级：只有 error 会阻止写入并退出 2，warning 打印后继续；`--force` 不再跳过审计，而是把它降级成 `[PREFLIGHT-FORCED]` 提醒继续。`repair` 例外——它就是来修这些问题的，所以只做 advisory 审计、从不因为发现而自我阻断。`[agents].max_threads` 是 CCS 4.0.25+ 的 Codex 全局设置，不属于 provider card；`check --strict` 会拦截，应该在 Codex live 配置或 CCS 供应商表单里设置。
 
 ### 只切启用标志
 
@@ -128,7 +141,7 @@ python $S set-flags --table mcp_servers --name my-server --claude 1 --codex 1
 python $S set-flags --table skills --name my-skill --claude 0
 ```
 
-支持的开关：`--codex` `--claude` `--gemini` `--opencode` `--hermes` `--grokbuild` `--mcode`（3.20.4+）`--pi`（MCP，4.0+）`--agy`（4.0.18+）`--kimi`（4.0.19+）`--omp`（MCP，4.0.20+）`--dsh`（MCP/Skills，4.0.22+）。Pi/OMP 的 Skills 都按存在判定，没有数据库开关。
+支持的开关：`--codex` `--claude` `--gemini` `--opencode` `--hermes` `--grokbuild` `--mcode`（3.20.4+）`--pi`（MCP，4.0+）`--agy`（4.0.18+）`--kimi`（4.0.19+）`--omp`（MCP，4.0.20+）`--dsh`（MCP/Skills，4.0.22+）`--copilot`（4.0.29+，schema v25）`--workbuddy`（4.0.31+，schema v26）`--codebuddy`（4.0.41+，schema v28）`--zcode`（4.0.44+，schema v29）。Pi/OMP 的 Skills 都按存在判定，没有数据库开关。旧库缺列时脚本会明确报出需要哪个 CCS 版本，不会静默写失败。
 
 ## 安装技能到各应用（复制/链接）
 
@@ -186,7 +199,7 @@ json.load(open("claude_desktop_config.json", encoding="utf-8-sig"))  # JSON
 
 ## 结构安全（v1.1.0+）
 
-所有写操作都会自动运行只读 preflight，配置已损坏时拒绝写入（`--force` 放在子命令前可显式跳过）：
+所有写操作都会自动运行只读 preflight，审计范围按命令匹配（`mcp-upsert` 查 providers/config/common/mcp-type，`provider-set-key` 再加 `keys`，其余查 providers/config/common）：**致命问题**（表头错位、live-only 段落混进供应商卡、stdio MCP 缺命令、标记不成对）才拒绝写入；**告警**（不可读条目、DSH 非法思考档位、某个 profile 读不出来）只打印、不阻止。`--force` 放在子命令前可把致命降级为打印后继续。`repair` 以只读建议模式跑同一份审计，永远不会因为「有损坏」而拒绝执行：
 
 ```bash
 # 结构审计（独立只读命令）
@@ -353,7 +366,7 @@ python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-ru
 4.0.33–4.0.44 重点：
 
 - **`repair --mode live-only` 只对 provider 卡生效**：`--target config.toml --mode live-only` 会被直接拒绝，因为它会把 live 的 `[plugins]`、`[marketplaces]`、`[projects]`、`[desktop]`、`[features]`、`[memories]`、`[windows]`、`[sandbox_workspace_write]`、`[shell_environment_policy]` 全部当成多余段落删掉（实测 46 段）。要清 live 就只用具体模式（`mcp-type` / `codex-0167` / `codex-catalog-path`）或 `--mode both`。
-- **DSH 思考档位**：`dsh-provider-set` 会按 4.0.38 规则规范化 `reasoningEfforts`——`false`→`off`、只留 `off/minimal/low/medium/high/xhigh/max`、值必须是字符串或 null、清空后删键。`check --strict` 和 `doctor` 先报出坏档位，preflight 会拦住写入。
+- **DSH 思考档位**：`dsh-provider-set` 会按 4.0.38 规则规范化 `reasoningEfforts`——`false`→`off`（并打印 `[WARN]` 说明改了什么）、只留 `off/minimal/low/medium/high/xhigh/max`、值必须是字符串或 null、清空后删键；遇到无法**无损**规范化的输入（非法档位、错误类型）直接拒绝，而不是静默丢键，写前还会校验最终候选结果。`check --strict` 和 `doctor` 先报出坏档位，preflight 会拦住写入。
 - **不可读条目（4.0.37+）**：`settings_config` / `server_config` 解析失败的行会被 CCS 原样保留、不可编辑/启用、可单独删除、故障转移跳过。`check --strict` 报出这些行，`doctor --audit` 的 `unreadable entries` 段列明细；修之前先确认要不要保留，**不要**盲目重写成默认值。
 - **插件页（4.0.36+，4.0.40 起含 agy）**：只覆盖 claude/codex/grokbuild/mcode/openclaw/pi/agy；对 Codex 只改 `[plugins."<插件>@<市场>"].enabled`；市场只有 claude/codex/grokbuild 能管。本技能不做插件增删。
 - **技能仓库（4.0.34+）**：`skill-upsert --repo-host <host>` 写 `skills.repo_host`；`doctor` 打印 host 分布；非公开仓库令牌在系统凭据管理器，不要尝试读取或搬运。

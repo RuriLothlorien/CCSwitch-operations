@@ -49,6 +49,7 @@ CC Switch 的配置分散在数据库、`settings.json` 和多个应用的 live 
 - 4.0.28 的路由模式可能故意保留内置 `openai` 选择器并写 `openai_base_url` 指向 CCS 本地路由。这属于会话分组契约，不是旧的密钥误路由；本技能的 `codex-0149` 修复会识别并保持该形态。
 - 3.20.x 遗留行为（Codex `model_provider` 缺省卡的接管路由、统一同步的子卡设置、代理重试/超时串写、Kimi/DeepSeek 预设等）与 4.0 的完整变化见 `references/migration.md`。
 - **4.0.39–4.0.44 重点**：**数据库改用 WAL 模式**（4.0.40）——直接按文件拷贝 `cc-switch.db` 会丢掉还在 `-wal` 里的提交、副本退回旧 schema，本技能 v1.8.0 起改用 SQLite backup API 取快照；新增 **CodeBuddy**（4.0.41，schema v28）与 **ZCode**（4.0.44，schema v29）两个应用，受管应用达到 18 个；**Antigravity 账号全交给 agy 自己**（登录、续期、额度查询都在 agy 终端里）；插件页从 6 个应用扩到 7 个（加入 Antigravity）；备份新增总大小上限 `backup_max_total_mb`；skills 源目录跟随设置里的 `skillStorageLocation`（`unified` 时是 `~/.agents/skills`）。
+- **v1.8.1 校验改进（不涉及 CCS 版本）**：DeepSeek Harness 的思考档位审计改为**按真正的 YAML 规则解析**（此前靠字符串猜，会对手写的合法写法误报），并分「YAML 语法 / 字段规范 / 模型语义」三层检查，同时覆盖 `modelOverrides`；写操作遇到无法无损规范化的输入会**拒绝**而不是静默丢键，写前还会先校验候选结果。审计结论按**致命 / 告警**分开：致命才拦写入，告警只打印；`repair` 以只读建议模式运行，不会因为「有损坏」而拒绝修复。不可读的供应商/MCP 条目不再可能被覆盖或误启用；检查用的数据库连接改为**只读**打开；`doctor --audit` 的 MCP 三方对比从「只比名字」升级为**比定义**（命令、参数、URL、环境变量、启用状态）。
 - **4.0.36–4.0.38 重点**：新增**插件页**（Claude Code、Codex、Grok Build、MiniMax Code、OpenClaw、Pi；前三者还能管插件市场 `[marketplaces]`，Codex 停用插件只改 `[plugins."<插件>@<市场>"]` 的 `enabled`）；技能仓库支持 **GitLab / Gitea / Forgejo** 与**非公开仓库**（令牌存系统凭据管理器、不随云同步）；**读不出来的供应商/MCP 条目会被原样保留**（不可编辑或启用、可单独删除、故障转移跳过）；**DeepSeek Harness 供应商全部消失的根因已修**（YAML 工具把思考档位 `off` 写成 `false` 导致 DSH 判定整段供应商无效，4.0.38 读写时都会纠正，`#9785`）。
 - 操作前可运行 `python scripts/ccs_db.py doctor` 查看 schema、各应用当前模式（直连/路由/聚合）与关键安全告警。
 - 其他版本可能略有差异，详见 `references/migration.md` 的官方版本行为变化。
@@ -67,7 +68,7 @@ CC Switch 的托管配置存放在 SQLite 数据库（`~/.cc-switch/cc-switch.db
 
 每次写入都遵循安全、可验证的流程：
 
-1. **先备份**数据库与配置文件。
+1. **先备份**数据库与配置文件；数据库用 `snapshot`（SQLite 在线备份 API），不要直接复制文件。
 2. **停止** CC Switch，避免其内存状态覆盖你的修改。
 3. **通过 `ccs_db.py` 修改**（UTF-8 安全，中文内容不会被损坏）。
 4. **校验** TOML/JSON 语法并扫描编码损坏。
@@ -76,12 +77,12 @@ CC Switch 的托管配置存放在 SQLite 数据库（`~/.cc-switch/cc-switch.db
 ### 安全性分析
 
 - **完全本地运行**：只读写 `~/.cc-switch`（或 `CC_SWITCH_HOME`）下的数据库与配置文件；无网络请求、无遥测、无外部服务。
-- **最小占用与权限**：仅用 Python 标准库——零第三方依赖、无需安装任何包；常规操作不需要管理员权限，不触碰系统目录。
+- **最小占用与权限**：除可选的 PyYAML（只服务于 DeepSeek Harness 的 YAML 审计）外只用 Python 标准库；不装 PyYAML 也能跑，相关审计会明确说明未执行。常规操作不需要管理员权限，不触碰系统目录。
 - **写入默认安全**：备份 → 停止 CCS → 修改 → 校验 → 重启 → 复核，防止运行中的 CCS 用内存状态覆盖你的修改。
 - **编码安全**：UTF-8 安全读写，中文内容不会被损坏成 `?`；`check` 会在改动前后扫描疑似乱码。
 - **只读先行**：`doctor` 与 `check` 不会修改任何内容，动手前先看清环境。
 - **密钥只留在本地**：通用命令不读取凭据；可选的 DSH 供应商命令只会把你提供的 Key 写入本地 `.credentials.yaml`，不回显、不上传，也不会发起网络请求。
-- **透明可审计**：MIT 开源、零第三方依赖、无隐藏行为，完整源码就在本仓库。
+- **透明可审计**：MIT 开源、无隐藏行为，完整源码就在本仓库；唯一可选的第三方依赖是 PyYAML，用途单一且缺失可降级。
 
 
 ## 仓库结构
@@ -142,7 +143,7 @@ ccswitch://v1/import?resource=skill&repo=RuriLothlorien/CCSwitch-operations&bran
 
 ## 使用
 
-要求 **Python 3.11+**（自带 `tomllib`，推荐）；Python 3.8–3.10 需要先安装 [tomli](https://pypi.org/project/tomli/)（唯一的可选第三方依赖，其余全部使用标准库）。
+要求 **Python 3.11+**（自带 `tomllib`，推荐）；Python 3.8–3.10 需要先安装 [tomli](https://pypi.org/project/tomli/)。另有一个可选依赖 **PyYAML**（`pip install pyyaml`），只有 DeepSeek Harness 的 `reasoningEfforts` 审计会用到：它会按真正的 YAML 规则解析配置文件，而不是靠字符串猜。没装时相关命令会直说「这项审计没有执行」，其余功能照常工作，也不会退回猜字符串而产生误报。
 
 ```bash
 # 查看环境（路径、schema、各应用供应商与当前模式：直连/路由/聚合）
@@ -153,7 +154,8 @@ python scripts/ccs_db.py check
 python scripts/ccs_db.py check --strict      # 结构安全（MCP 语义/标记/表头顺序/live-only/Codex 路由与密钥/MCP type）
 python scripts/ccs_db.py doctor --audit      # 三处一致性审计 + 各应用模式
 
-# 写操作会自动 preflight；配置已损坏时会被拦截（--force 放在子命令前可显式跳过）
+# 写操作会自动 preflight，审计范围按命令匹配：致命问题（表头错位、live-only 段落混进供应商卡等）
+# 会拦截写入；告警（不可读条目、DSH 非法思考档位等）只打印不阻止。--force 放在子命令前可降级放行
 python scripts/ccs_db.py repair --target config.toml --mode header-order   # dry-run
 python scripts/ccs_db.py repair --target provider --mode codex-0149        # dry-run：迁移旧 openai_base_url 误路由
 python scripts/ccs_db.py repair --target provider --mode codex-key         # dry-run：恢复被 CCS #7434 清空的 Codex 密钥
@@ -184,10 +186,10 @@ python scripts/ccs_db.py set-flags --table skills --name my-skill --mcode 1
 如需手动打包为可分发的 zip（例如导入 CC Switch 或手动分享）：
 
 ```bash
-python scripts/build-zip.py --version 1.8.0
+python scripts/build-zip.py --version 1.8.1
 ```
 
-输出：`dist/CCSwitch-operations-v1.8.0.zip`。
+输出：`dist/CCSwitch-operations-v1.8.1.zip`。
 
 ## 文档
 

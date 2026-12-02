@@ -29,7 +29,7 @@
 - `dshConfigDir`：DeepSeek Harness 主目录覆盖（4.0.26+，也可填 WSL/UNC 路径）。解析顺序是 CCS 设置 → `DSH_HOME` → `~/.dsh`；本技能的 `--dsh-home` 是对全部三者的显式覆盖。
 - `privacyFilter`（4.0.30+，默认关闭）：仅在**路由/聚合**转发前替换邮箱、手机号、身份证、银行卡、IPv4（回环除外）与 API Key/Token/私钥，直连与工具结果（默认）不处理；占位符不可逆，会让按原文定位的编辑对不上。
 - 4.0.32 新增「自动下载更新」与「IP 检测」均为 UI/设备级设置，不进备份，也不影响技能写入。
-- 4.0.36 起新增插件页（6 个应用），对 Codex 只改 `[plugins."<plugin>@<marketplace>"]` 的 `enabled`，配置里其余内容与注释不动；插件市场 `[marketplaces.*]` 由该页维护，属 live 段落，**不得**被当成“混入供应商卡的多余段落”清理。
+- 4.0.36 起新增插件页（最初 6 个应用，4.0.40 加入 Antigravity 共 7 个），对 Codex 只改 `[plugins."<plugin>@<marketplace>"]` 的 `enabled`，配置里其余内容与注释不动；插件市场 `[marketplaces.*]` 由该页维护，属 live 段落，**不得**被当成“混入供应商卡的多余段落”清理。
 
 ## 生效链路
 

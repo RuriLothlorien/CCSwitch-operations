@@ -97,3 +97,11 @@
 | 改了 `~/.cc-switch/skills` 里的技能，CCS 里却没变 | `settings.json` 的 `skillStorageLocation=unified` 时源目录是 `~/.agents/skills` | 先看 `doctor` 的 `skills_dir: … source=settings.json:<值>`；v1.8.0+ 的 `skill-upsert` 与 doctor 用同一解析，不要写死 `<cc-home>/skills` |
 | CodeBuddy 里 CCS 写的自定义模型整批消失 | `models.json` 必须是严格 JSON；带注释或尾逗号时 CodeBuddy 会忽略整份文件 | 不要在 `CODEBUDDY_CONFIG_DIR/models.json` 里加注释；本技能拒绝直接编辑该文件，改模型走 CCS 界面 |
 | 在 `~/.zcode/v2/config.json` 里改供应商没有任何效果 | 4.0.44 的 ZCode 个人供应商层在 `v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），CCS 从不写 `v2/config.json` 的 provider 字段 | 用 CCS 界面改；本技能只接管 `cli/config.json` 的 `mcp.servers` 与 Skills/提示词，供应商编辑会被拒绝 |
+| 明明合法的 YAML 却被报「档位不合法」，一次几十条 | v1.8.0 及更早的 `dsh` 审计不解析 YAML，只按「值是否以引号开头」猜类型，于是裸写 `high: high`、裸 `off:` 键、flow map `{off: null, high: high}`、带引号的 `"off"` 键、`!!str null`、块字符串、行尾注释、锚点全被判为有问题（实测每类各 1 条误报） | v1.8.1+ 用 PyYAML（按 YAML 1.2 core，与 DSH 的 `yaml.JSON_SCHEMA` 一致）真正解析，分「YAML 语法 / 字段规范 / 模型语义」三层判断；没装 PyYAML 时明确说「这项审计没有执行」，不退回猜字符串 |
+| 报「档位不合法」但指向的是嵌套字段名 | 旧实现逐行扫文本，把 `high:` 下面缩进的 `wire: high` 也当成档位 | v1.8.1+ 基于解析后的对象判断，`modelOverrides` 一并覆盖 |
+| `mcp-upsert` 把一条读不出来的 MCP 记录直接覆盖掉了 | v1.8.0 的 `mcp-upsert` 只校验新值，`UPDATE` 前不读旧行；`set-flags` 也能不看内容直接把坏行打开，与「不会覆盖不可读条目」的承诺冲突 | v1.8.1+ 两者都会先判断旧行是否可读：`mcp-upsert` 拒绝并提示 `--force`，`set-flags` 拒绝「打开」但允许「关闭」（关掉是用户唯一能自救的途径） |
+| `check --strict` 只因「有不可读条目」就退出码 2 | 旧实现把所有审计结果一视同仁，告警也被当成致命错误，而不可读条目是 CCS 4.0.37+ 的正常状态（只需在 CCS 里删掉或重建） | v1.8.1+ 分致命/告警：致命才退出 2，告警打印后继续；`doctor --audit` 同样分组但永远退出 0；`repair` 以只读建议模式运行，不会因为「有损坏」而拒绝修复（否则无法自救） |
+| 审计工具自己把数据库写成了一半 | v1.8.0 及更早的检查命令都用可写连接打开数据库（`sqlite3.connect`），在 WAL 模式下会顺手创建 `-wal`/`-shm` | v1.8.1+ 的 `doctor` / `check` / 各审计函数统一用 `mode=ro` 的只读连接打开 |
+| 某条记录的 JSON 是数组或 `null`，整个审计直接崩掉 | 旧代码 `json.loads(...).get(...)`，顶层不是对象时抛 `AttributeError: 'list' object has no attribute 'get'` | v1.8.1+ 先判断顶层类型，非对象按「不可读条目」报告并跳过，不再中断整轮检查 |
+| `doctor --audit` 显示 MCP「一致」，Codex 里却跑不起来 | 旧实现只比三方的**服务器名字集合**，命令、参数、URL、环境变量、启用状态不同也看不出来 | v1.8.1+ 改比**定义**（`type`/`command`/`args`/`url`/`cwd`/`env`/`headers`/`enabled`），逐条打印 `definition differs (...)` |
+

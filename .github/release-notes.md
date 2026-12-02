@@ -1,60 +1,47 @@
-# v1.8.0 增量更新
+# v1.8.1 增量更新
 
-## 安全与兼容性
+修复 v1.8.0 中校验层的可靠性问题（来自真实用户反馈的逐条核对结果）。**不涉及 CCS 版本要求变化**：仍是 CC Switch 4.0.44 / Codex 0.169 / schema v29。
 
-- **兼容基线升级**：对齐 CC Switch **4.0.44** / Codex 0.169 / 数据库 **schema v29**（4.0.41 的 v27→v28 加 `enabled_codebuddy`，4.0.44 的 v28→v29 加 `enabled_zcode`；两列都有 `DEFAULT 0`，老行无需回填）。受管应用从 16 个扩到 **18 个**。
-- **【安全】WAL 数据库不再用文件拷贝备份**：4.0.40 起 CCS 主库是 `journal_mode=wal`。此前 `snapshot` 与自动备份用 `shutil.copy2` 拷主文件，拿到的只是最后一次 checkpoint 的状态——实测副本读到 `user_version=27`、skills 24 列，而真实库是 v29、26 列，恢复它会直接丢列丢数据。现在 `snapshot`、`repair` 自动备份、`doctor --compare-backup` 全部走 `sqlite3.Connection.backup()`（与 CCS 自身 `rusqlite::backup::Backup` 同一机制）；备份失败时才回退到"主库 + `-wal`/`-shm` 一起拷"。
-- **`doctor` 新增 WAL 报告**：打印 `db journal_mode: wal  sidecars=cc-switch.db-wal, cc-switch.db-shm`，一眼能看出当前库是不是 WAL、旁路文件在不在。
-- **`diff` 先报 schema 版本**：`ccs_db.py diff <snapshot 目录>` 现在开头打印 `== schema user_version: backup=29 current=29 ==`；当备份比当前库旧时会明确告警「该备份早于当前 schema，用普通文件拷贝取的 WAL 快照会丢掉还在 -wal 里的内容，请用 v1.8.0+ 的 `snapshot` 重取后再信任这次对比」。
-- **skills 源目录跟随设置**：此前 `doctor` 与 `skill-upsert` 都硬编码 `<cc-home>/skills`，而 CCS 4.0 的 `skillStorageLocation=unified` 会把源放到 `~/.agents/skills`——此时技能会读错目录、报错路径。现在两者统一按 `settings.json` 的 `skillStorageLocation` 解析，`doctor` 输出 `skills_dir: … exists=… source=settings.json:<值>`（未设置时为 `source=default`，未知值会回退 `cc_switch` 并在 source 里注明）。
-- **新增应用 CodeBuddy（4.0.41+ / schema v28）**：`mcp-upsert` / `skill-upsert` / `prompt-set` / `set-flags` 全部支持 `codebuddy`；供应商编辑被明确拒绝并指向 `<CODEBUDDY_CONFIG_DIR>/models.json`，说明该文件必须严格 JSON（带注释或尾逗号会被 CodeBuddy 整份忽略）。
-- **新增应用 ZCode（4.0.44+ / schema v29）**：同样全链路支持 `zcode`；供应商编辑被拒绝并指向 `<ZCODE_HOME>/v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），说明 CCS 永不写 `v2/config.json` 的 provider 字段。
-- **缺列提示补全**：`set-flags` 在旧库上现在会提示 `enabled_codebuddy needs 4.0.41+ (schema v28)` 与 `enabled_zcode needs 4.0.44+ (schema v29)`，不再只说"列不存在"。
-- **测试**：新增 8 个用例（CodeBuddy/ZCode 全链路与版本提示、两者供应商编辑拒绝、WAL 快照必须保住未 checkpoint 的提交、`doctor` 的 journal 模式与旁路报告、`diff` 的 schema 版本告警、`skillStorageLocation` 四种取值、unified 目录下的 `skill-upsert`），共 **97 个用例**。
+## 安全与正确性
 
-## 文档
+- **【P0】DSH 思考档位审计改为真正解析 YAML**：旧实现不解析 YAML，只按「值是否以引号开头」猜类型，导致合法的 YAML 被大面积误报——裸写 `high: high`、裸 `off:` 键、flow map `{off: null, high: high}`、带引号的 `"off"` 键、`!!str null`、块字符串、行尾注释、锚点，各自都会报出一条不存在的错误。现在用 **PyYAML** 解析，并剔除 YAML 1.1 的 `on/off/yes/no` 隐式布尔规则，与 DSH 实际的 `yaml.JSON_SCHEMA` 语义一致。**新增可选依赖 PyYAML**（`pip install pyyaml`）：未安装时相关命令会明确说明「这项审计没有执行」，不会退回猜字符串，其余功能全部照常。
+- **【P1】审计分三层**：YAML 语法 → 字段规范（未知档位、非 `string | null` 值、空字符串、`off` 以外的 `null`）→ 模型语义（`{}`、顶层 `null`、只提供 `off` 的映射，DSH 三者都会拒绝）。此前只有第一层的一部分，语义层的五类问题全部漏检。同一套检查同时覆盖 `models` 与 `modelOverrides`。
+- **【P1】写入不再静默丢键**：`dsh-provider-set` 遇到无法**无损**规范化的输入（非法档位、错误类型）直接拒绝并说明原因，而不是把键丢掉；确实需要改名的（`false` → `off`）会打印 `[WARN]` 说明改了什么。写入前还会用同一套检查校验**最终候选结果**，避免「写进去的东西 DSH 不认」。
+- **【P1】不可读条目不会被覆盖或误启用**：`mcp-upsert` 在覆盖前先判断旧行能否解析，不能则拒绝并提示 `--force`；`set-flags` 拒绝对不可读条目「打开」，但仍允许「关闭」（关掉是用户唯一的自救途径）。此前两者都能悄悄毁掉一条 CCS 4.0.37+ 才刚保护起来的坏行。
+- **【P1】审计结论分致命 / 告警**：`check --strict` 此前只要有任何发现就退出码 2，把「CCS 4.0.37+ 正常保留的不可读条目」也当成致命错误。现在**致命才退出 2**，告警打印后继续；`doctor --audit` 同样分组但始终退出 0；`repair` 以只读建议模式跑同一份审计，永远不会因为「有损坏」而拒绝执行（否则无法自救）。
+- **【P1】检查改用只读连接**：`doctor` / `check` / 各审计函数统一用 `mode=ro` 打开数据库，不再在 WAL 模式下顺手创建 `-wal`/`-shm` 文件。
+- **【P1】非对象 JSON 不再让整轮审计崩溃**：某行 `settings_config` 是数组或 `null` 时，旧代码在 `.get()` 处抛 `AttributeError`；现在按不可读条目报告并跳过。
+- **【P2】`doctor --audit` 的 MCP 三方对比改比定义**：此前只比三方的服务器名集合，命令、参数、URL、环境变量、启用状态不同都看不出来；现在逐项比较并打印 `definition differs (...)`。
+- **【P2】预检范围显式化**：审计目标改由 `PREFLIGHT_TARGETS` 按子命令名查表，`skill-upsert` / `prompt-set` / `set-flags` 不再传空目标列表（等于没审）；`--force` 的语义从「跳过审计」改为「降级为打印后继续」，仍会显示被忽略的问题。
+- **【P2】`references/operations.md` 的备份模板改用 `snapshot`**：原来给的是 `Copy-Item` / `cp` 裸拷贝数据库，与 v1.8.0 的 WAL 说明自相矛盾。
 
-- 补齐 **4.0.39–4.0.44** 六版行为变化：4.0.39 的备份总大小上限 `backup_max_total_mb` 与插件页不再建空目录、4.0.40 的 WAL 与 Host 头校验/插件页加入 agy、4.0.41 的 CodeBuddy 与 v28、4.0.42 的 Copilot Auto 选模型、4.0.43 的 OpenCode 2 与 OpenClaw 块注释修复、4.0.44 的 ZCode 与 v29 及"Antigravity 账号交给 agy 自己"。
-- 插件页矩阵从 6 个应用改为 **7 个**（4.0.40 起含 Antigravity），并注明市场仍只有 Claude Code / Codex / Grok Build 能管。
-- 新增一排排障条目：WAL 库用普通拷贝备份会退回旧 schema、`unified` 模式下读错 skills 目录、CodeBuddy `models.json` 加注释导致整份被忽略、在 `~/.zcode/v2/config.json` 改供应商无效。
-- 版本基线统一刷到 4.0.44 / Codex 0.169 / schema v29（`SKILL.md`、`README.md`、`README.en.md`、`references/*`）。
+## 测试
 
-## 更新安装方法
+新增 18 个回归用例（合计 **115** 个），覆盖：合法 YAML 的 11 种写法零误报、三层检查的各类非法输入、`modelOverrides`、写入拒绝与 `[WARN]` 改名、不可读条目的覆盖/启用拦截、致命与告警的分级退出码、预检目标表完整性、只读连接拒写、非对象 JSON 不崩溃、MCP 定义比对、文档模板。
 
-### Codex
-1. 退出 Codex。
-2. 用 zip 解压出的 `CCSwitch-operations/` 替换 `~/.codex/skills/CCSwitch-operations/`。
-3. 重新打开 Codex 并新开会话。
+## 升级 / 安装
 
-### DeepSeek Harness / 其他 SKILL.md agent
-用 zip 解压出的 `CCSwitch-operations/` 替换对应 agent skills 目录下的同名文件夹。若 CC Switch 已创建链接，则刷新其技能同步并重启应用或新开会话。技能在列表中的调用名是 `ccswitch-operations`。
+- 覆盖安装：解压后整体替换技能目录（`~/.cc-switch/skills/CCSwitch-operations`）即可，无需其它步骤。
+- 建议顺手装可选依赖：`pip install pyyaml`（只有 DSH 审计需要；不装也能用，只是该审计会明确跳过）。
 
-### CC Switch
-在 CC Switch 中从 zip 导入/安装（zip 顶层为 `CCSwitch-operations/`，根目录含 `SKILL.md`），或使用 README 中的 `ccswitch://` 深链加入仓库后安装。
+## v1.8.1 Incremental (English)
 
----
+Fixes the reliability problems in the v1.8.0 validation layer, verified item by item against real user feedback. **No change to the supported CCS version**: still CC Switch 4.0.44 / Codex 0.169 / schema v29.
 
-## v1.8.0 Incremental (English)
+- **[P0] The DSH thinking-level audit now parses YAML for real.** The old code did not parse YAML at all — it guessed a value's type from whether it started with a quote, which produced a false positive for every legal way of writing the map: a bare `high: high`, a bare `off:` key, a flow map `{off: null, high: high}`, a quoted `"off"` key, `!!str null`, a block scalar, a trailing comment, an anchor. It now parses with **PyYAML**, with the YAML 1.1 `on/off/yes/no` implicit booleans removed so the result matches what DSH's `yaml.JSON_SCHEMA` actually sees. **New optional dependency: PyYAML** (`pip install pyyaml`); when it is missing the commands say the audit did not run instead of falling back to guessing, and everything else keeps working.
+- **[P1] Three-layer audit**: YAML syntax → field schema (unknown level, non-`string | null` value, empty string, `null` on a level other than `off`) → model semantics (`{}`, a top-level `null`, a map offering nothing beyond `off` — DSH rejects all three). Previously only part of the first layer existed and all five semantic cases were missed. The same checks cover `modelOverrides` as well as `models`.
+- **[P1] Writes no longer drop keys silently.** `dsh-provider-set` refuses input it cannot normalize **losslessly** (unknown level, wrong type) instead of dropping the key, and reports a genuine rename (`false` → `off`) as `[WARN]`. The candidate provider is validated before writing, so a value DSH would reject cannot be written in the first place.
+- **[P1] Unreadable rows cannot be overwritten or switched on.** `mcp-upsert` checks whether the existing row parses before replacing it and refuses (pointing at `--force`) when it does not; `set-flags` refuses to turn an unreadable row *on* while still allowing *off* — switching it off is the only way a user can recover. Both used to destroy a row that CCS 4.0.37+ had just started protecting.
+- **[P1] Findings are split into blocking errors and advisory warnings.** `check --strict` used to exit 2 on any finding, including the unreadable rows that CCS 4.0.37+ keeps by design. Now only errors exit 2, warnings are printed and the run continues; `doctor --audit` groups the same list and always exits 0; `repair` runs the audit in advisory mode and never blocks on the damage it exists to clear.
+- **[P1] Inspection opens the database read-only**, so `doctor` / `check` no longer create `-wal`/`-shm` files as a side effect.
+- **[P1] A non-object JSON row no longer crashes the whole audit** (an array or `null` used to raise `AttributeError` at `.get()`); it is reported as an unreadable entry and skipped.
+- **[P2] `doctor --audit` compares MCP definitions, not just names** — command, args, url, env, enabled flag — and prints `definition differs (...)`.
+- **[P2] Preflight scope is explicit.** Audit targets are looked up per subcommand in `PREFLIGHT_TARGETS`, so `skill-upsert` / `prompt-set` / `set-flags` no longer audit an empty target list, and `--force` downgrades a block into a printed warning instead of skipping the audit.
+- **[P2] The backup recipe in `references/operations.md` uses `snapshot`** instead of a plain `Copy-Item` / `cp` of the database, which contradicted the v1.8.0 WAL guidance.
 
-- **Compatibility baseline**: now targets CC Switch **4.0.44**, Codex 0.169 and database **schema v29** (4.0.41's v27→v28 adds `enabled_codebuddy`, 4.0.44's v28→v29 adds `enabled_zcode`; both carry `DEFAULT 0`, so existing rows need no backfill). The managed set grows from 16 apps to **18**.
-- **[Safety] WAL databases are no longer backed up with a file copy**: since 4.0.40 the CC Switch main database runs as `journal_mode=wal`. `snapshot` and the automatic pre-repair backups used `shutil.copy2` on the main file, which only captures the last checkpoint — measured, the copy reported `user_version=27` with 24 skills columns while the live database was v29 with 26, so restoring it silently loses columns and data. `snapshot`, the automatic repair backups and `doctor --compare-backup` now all go through `sqlite3.Connection.backup()` (the same mechanism as CC Switch's own `rusqlite::backup::Backup`); only if that fails does it fall back to copying the main file together with `-wal`/`-shm`.
-- **`doctor` reports WAL state**: it prints `db journal_mode: wal  sidecars=cc-switch.db-wal, cc-switch.db-shm`, so you can see at a glance whether the database is in WAL mode and whether the sidecars are present.
-- **`diff` prints the schema version first**: `ccs_db.py diff <snapshot dir>` now starts with `== schema user_version: backup=29 current=29 ==` and warns loudly when the backup predates the current schema — a plain file copy of a WAL database drops whatever is still in `-wal`, so re-take it with `snapshot` (v1.8.0+) before trusting the diff.
-- **The skills source directory follows the setting**: `doctor` and `skill-upsert` used to hard-code `<cc-home>/skills`, but with `skillStorageLocation=unified` CC Switch keeps the source in `~/.agents/skills`, where the skill would look in the wrong place. Both now resolve `skillStorageLocation` from `settings.json`; `doctor` prints `skills_dir: … exists=… source=settings.json:<value>` (`source=default` when unset, and an unknown value falls back to `cc_switch` with a note in the source label).
-- **New app CodeBuddy (4.0.41+ / schema v28)**: `mcp-upsert`, `skill-upsert`, `prompt-set` and `set-flags` all accept `codebuddy`; provider edits are refused with a pointer to `<CODEBUDDY_CONFIG_DIR>/models.json` and a warning that the file must stay strict JSON, because CodeBuddy ignores the whole file when it contains comments or trailing commas.
-- **New app ZCode (4.0.44+ / schema v29)**: the same end-to-end support for `zcode`; provider edits are refused with a pointer to `<ZCODE_HOME>/v2/provider_config.json` (`config.modelConfigRules` plus `providerOrder`) and a note that CC Switch never writes provider fields into `v2/config.json`.
-- **Complete missing-column messages**: on older schemas `set-flags` now reports `enabled_codebuddy needs 4.0.41+ (schema v28)` and `enabled_zcode needs 4.0.44+ (schema v29)` instead of only saying the column is absent.
-- **Tests**: 8 new cases (CodeBuddy/ZCode across every subcommand plus the version hints, provider-edit refusal for both, WAL snapshots preserving un-checkpointed commits, the doctor journal-mode and sidecar report, the diff schema-version warning, all four `skillStorageLocation` values, and `skill-upsert` against the unified directory) for a total of **97 tests**.
+Tests: 18 new regression cases (**115** total) covering 11 legal YAML spellings with zero findings, the three-layer failures, `modelOverrides`, write refusal and the `[WARN]` rename, unreadable-row protection, severity-based exit codes, the completeness of the preflight target map, read-only refusal, non-object JSON survival, MCP definition comparison, and the documentation template.
 
-### Documentation
+## Update / Install
 
-- Adds the full **4.0.39–4.0.44** behavior changes: 4.0.39's backup total-size cap `backup_max_total_mb` and the Plugins page no longer creating empty app directories, 4.0.40's WAL switch plus Host-header validation and Antigravity in the Plugins page, 4.0.41's CodeBuddy and v28, 4.0.42's Copilot auto model selection, 4.0.43's OpenCode 2 and the OpenClaw block-comment fix, and 4.0.44's ZCode, v29 and "Antigravity accounts belong to agy".
-- The Plugins page matrix grows from 6 apps to **7** (Antigravity included since 4.0.40), noting that marketplaces remain limited to Claude Code, Codex and Grok Build.
-- Four new troubleshooting rows: a plain-copy backup of a WAL database reverts to an older schema, the wrong skills directory under `unified`, CodeBuddy ignoring `models.json` because of comments, and editing providers in `~/.zcode/v2/config.json` having no effect.
-- Version baselines bumped to 4.0.44 / Codex 0.169 / schema v29 across `SKILL.md`, `README.md`, `README.en.md` and `references/*`.
-
-### Update / Install
-
-1. Quit the target agent.
-2. Replace its existing `CCSwitch-operations/` skill folder with the one from this zip.
-3. Restart the agent or start a new session. The skill is exposed as `ccswitch-operations`.
+- Replace the skill directory in place (`~/.cc-switch/skills/CCSwitch-operations`); no other step is needed.
+- Consider installing the optional dependency: `pip install pyyaml` (only the DSH audit uses it; without it that audit is skipped explicitly).
