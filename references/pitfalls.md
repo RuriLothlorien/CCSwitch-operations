@@ -103,5 +103,5 @@
 | `check --strict` 只因「有不可读条目」就退出码 2 | 旧实现把所有审计结果一视同仁，告警也被当成致命错误，而不可读条目是 CCS 4.0.37+ 的正常状态（只需在 CCS 里删掉或重建） | v1.8.1+ 分致命/告警：致命才退出 2，告警打印后继续；`doctor --audit` 同样分组但永远退出 0；`repair` 以只读建议模式运行，不会因为「有损坏」而拒绝修复（否则无法自救） |
 | 审计工具自己把数据库写成了一半 | v1.8.0 及更早的检查命令都用可写连接打开数据库（`sqlite3.connect`），在 WAL 模式下会顺手创建 `-wal`/`-shm` | v1.8.1+ 的 `doctor` / `check` / 各审计函数统一用 `mode=ro` 的只读连接打开 |
 | 某条记录的 JSON 是数组或 `null`，整个审计直接崩掉 | 旧代码 `json.loads(...).get(...)`，顶层不是对象时抛 `AttributeError: 'list' object has no attribute 'get'` | v1.8.1+ 先判断顶层类型，非对象按「不可读条目」报告并跳过，不再中断整轮检查 |
-| `doctor --audit` 显示 MCP「一致」，Codex 里却跑不起来 | 旧实现只比三方的**服务器名字集合**，命令、参数、URL、环境变量、启用状态不同也看不出来 | v1.8.1+ 改比**定义**（`type`/`command`/`args`/`url`/`cwd`/`env`/`headers`/`enabled`），逐条打印 `definition differs (...)` |
+| `doctor --audit` 显示 MCP「一致」，Codex 里却跑不起来 | 旧实现只比三方的**服务器名字集合**，同一个名字下命令被换掉也看不出来 | v1.8.1+ 改比**启动定义**（`command`/`args`/`url`/`cwd`），逐条打印双方各在跑什么；`type`、超时、`env`/`headers` 的存法差异**故意不报**（与能否启动无关），live 文件只比名字（Codex 会重写运行时路径） |
 
