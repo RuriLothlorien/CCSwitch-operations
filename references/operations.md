@@ -92,7 +92,7 @@ python "$S" mcp-upsert --name dashscope-websearch \
 python $S prompt-set --app-type codex --content-file prompts_codex.txt
 ```
 
-`--app-type` 支持 18 个应用：`codex` / `claude` / `claude-desktop` / `gemini` / `grokbuild` / `opencode` / `openclaw` / `hermes` / `pi` / `mcode` / `kimi` / `agy` / `omp` / `dsh` / `copilot` / `workbuddy` / `codebuddy` / `zcode`（Kimi/OMP/Agy/mcode/Copilot/WorkBuddy/CodeBuddy/ZCode 的供应商编辑走 CCS 界面；DSH 使用专用命令）。
+`--app-type` 支持 19 个应用：`codex` / `claude` / `claude-desktop` / `gemini` / `grokbuild` / `opencode` / `openclaw` / `hermes` / `pi` / `mcode` / `kimi` / `agy` / `omp` / `dsh` / `copilot` / `workbuddy` / `codebuddy` / `zcode` / `qoder`（Kimi/OMP/Agy/mcode/Copilot/WorkBuddy/CodeBuddy/ZCode/Qoder 的供应商编辑走 CCS 界面；DSH 使用专用命令）。
 
 ### skill 注册
 
@@ -141,7 +141,7 @@ python $S set-flags --table mcp_servers --name my-server --claude 1 --codex 1
 python $S set-flags --table skills --name my-skill --claude 0
 ```
 
-支持的开关：`--codex` `--claude` `--gemini` `--opencode` `--hermes` `--grokbuild` `--mcode`（3.20.4+）`--pi`（MCP，4.0+）`--agy`（4.0.18+）`--kimi`（4.0.19+）`--omp`（MCP，4.0.20+）`--dsh`（MCP/Skills，4.0.22+）`--copilot`（4.0.29+，schema v25）`--workbuddy`（4.0.31+，schema v26）`--codebuddy`（4.0.41+，schema v28）`--zcode`（4.0.44+，schema v29）。Pi/OMP 的 Skills 都按存在判定，没有数据库开关。旧库缺列时脚本会明确报出需要哪个 CCS 版本，不会静默写失败。
+支持的开关：`--codex` `--claude` `--gemini` `--opencode` `--hermes` `--grokbuild` `--mcode`（3.20.4+）`--pi`（MCP，4.0+）`--agy`（4.0.18+）`--kimi`（4.0.19+）`--omp`（MCP，4.0.20+）`--dsh`（MCP/Skills，4.0.22+）`--copilot`（4.0.29+，schema v25）`--workbuddy`（4.0.31+，schema v26）`--codebuddy`（4.0.41+，schema v28）`--zcode`（4.0.44+，schema v29）`--qoder`（4.0.48+，schema v31）。Pi/OMP 的 Skills 都按存在判定，没有数据库开关。旧库缺列时脚本会明确报出需要哪个 CCS 版本，不会静默写失败。
 
 ## 安装技能到各应用（复制/链接）
 
@@ -304,7 +304,7 @@ python scripts/ccs_db.py skill-upsert --name my-skill --enable-agy
 python scripts/ccs_db.py set-flags --table mcp_servers --name my-server --agy 1
 ```
 
-边界：MCP/Skills/Prompt 都写 `~/.gemini/config`（MCP 为 `mcp_config.json`、Prompt 为 `AGENTS.md`），该目录可能和 Antigravity IDE 共用。MCP 支持 stdio 和流式 HTTP，**不支持 SSE**。供应商卡只对 CCS 卡片“使用此供应商打开终端”启动的 agy 生效；直接运行 agy 仍使用官方 Google 登录，因此 provider-* 命令会拒绝 Agy。
+边界：MCP/Skills/Prompt 都写 `~/.gemini/config`（MCP 为 `mcp_config.json`、Prompt 为 `AGENTS.md`），该目录可能和 Antigravity IDE 共用。MCP 支持 stdio 和流式 HTTP，**不支持 SSE**。**4.0.45 起供应商卡是切换式的**：选中的第三方卡把 `gateway`（url/apiKey/wireProtocol/customHeaders/modelOptions/enabled）与 `models` 写进 `~/.gemini/config/config.json`，agy CLI 与 Antigravity 桌面版都读它，**直接运行 agy 也会用这张卡**；官卡清掉网关块回到 Google 登录。桌面版仅启动时读，切换后要重启。该文件含 Key、按整份文档校验，因此 provider-* 命令仍拒绝 Agy。
 
 ### Oh My Pi（omp，4.0.20+）
 
@@ -334,10 +334,10 @@ DSH 目录解析顺序：`--dsh-home` → CCS 4.0.26+ `settings.json:dshConfigDi
 
 可直接从 `references/examples/dsh-provider.json` 复制模板；示例中不含真实凭据。
 
-### CC Switch 4.0.44 升级后复核
+### CC Switch 4.0.48 升级后复核
 
 ```bash
-python scripts/ccs_db.py doctor                                    # schema v29 + 18 应用 + 标志列 + skills 目录解析 + journal_mode + 模式/安全告警
+python scripts/ccs_db.py doctor                                    # schema v31 + 19 应用 + 标志列 + skills 目录解析 + journal_mode + 模式/安全告警
 python scripts/ccs_db.py check --strict                            # 含结构、DSH 思考档位与不可读条目检查
 python scripts/ccs_db.py doctor --audit                            # 含 unreadable entries 明细
 python scripts/ccs_db.py repair --target config.toml --mode mcp-type    # dry-run：清 type/timeout/autoApprove
@@ -345,7 +345,7 @@ python scripts/ccs_db.py repair --target config.toml --mode codex-catalog-path  
 python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-run：Codex 0.167 废弃键
 ```
 
-要点：4.0.29 升 v25（`enabled_copilot`），4.0.31 升 v26（`enabled_workbuddy`），4.0.34 升 v27（`skills.repo_host` + `skill_repos.host`），4.0.41 升 v28（`enabled_codebuddy`），4.0.44 升 v29（`enabled_zcode`）；4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43 无 schema 迁移。4.0.20 升 v23（`enabled_omp`），4.0.22 升 v24（`enabled_dsh` + `parser_state`）。**4.0.40 起主库是 WAL 模式**：备份必须走 `snapshot`（SQLite backup API），不要再用 `copy` 拷 `cc-switch.db`——只拷主文件会丢掉还在 `-wal` 里的提交，副本会退回旧 schema。Codex MCP 旧 live 配置可用 `repair --mode mcp-type` 清理 `type`、`timeout`、`autoApprove`。`common-config` 已移除。Claude Desktop 从 4.0.13 起支持直连/路由/聚合；跨供应商 Codex 子代理开关是 `codexStackClassicTools`。`doctor` 警告 `preserveCodexOfficialAuthOnSwitch` 未开启时，若使用依赖 `auth.json` 的 Codex 构建，应在 CCS 设置中打开。
+要点：4.0.29 升 v25（`enabled_copilot`），4.0.31 升 v26（`enabled_workbuddy`），4.0.34 升 v27（`skills.repo_host` + `skill_repos.host`），4.0.41 升 v28（`enabled_codebuddy`），4.0.44 升 v29（`enabled_zcode`），4.0.45 升 v30（重建 `proxy_config` 加 `agy` 行，为 Antigravity 路由/故障转移准备），4.0.48 升 v31（`enabled_qoder`）；4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43、4.0.46、4.0.47 无 schema 迁移。4.0.20 升 v23（`enabled_omp`），4.0.22 升 v24（`enabled_dsh` + `parser_state`）。**4.0.40 起主库是 WAL 模式**：备份必须走 `snapshot`（SQLite backup API），不要再用 `copy` 拷 `cc-switch.db`——只拷主文件会丢掉还在 `-wal` 里的提交，副本会退回旧 schema。Codex MCP 旧 live 配置可用 `repair --mode mcp-type` 清理 `type`、`timeout`、`autoApprove`。`common-config` 已移除。Claude Desktop 从 4.0.13 起支持直连/路由/聚合；跨供应商 Codex 子代理开关是 `codexStackClassicTools`。`doctor` 警告 `preserveCodexOfficialAuthOnSwitch` 未开启时，若使用依赖 `auth.json` 的 Codex 构建，应在 CCS 设置中打开。
 
 4.0.25+ 的 MCP 连通性检查会实际握手或启动本地命令，和 `doctor --audit` 的结构一致性不是一回事；本技能不会为了“验证”而执行未知 MCP。4.0.27+ 配置和 Skill 写入支持软链接；本技能的事务写入同样保留链接。
 
@@ -363,17 +363,20 @@ python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-ru
 - **WorkBuddy**：`models.json` 的 `ccSwitchProviderId` 之外条目属用户或 WorkBuddy 自己，只读；切账号前完全退出 WorkBuddy。
 - **隐私过滤器**：只在路由/聚合生效、占位符不可逆；不要用它处理需要按原文定位的配置编辑。
 
-4.0.33–4.0.44 重点：
+4.0.33–4.0.48 重点：
 
 - **`repair --mode live-only` 只对 provider 卡生效**：`--target config.toml --mode live-only` 会被直接拒绝，因为它会把 live 的 `[plugins]`、`[marketplaces]`、`[projects]`、`[desktop]`、`[features]`、`[memories]`、`[windows]`、`[sandbox_workspace_write]`、`[shell_environment_policy]` 全部当成多余段落删掉（实测 46 段）。要清 live 就只用具体模式（`mcp-type` / `codex-0167` / `codex-catalog-path`）或 `--mode both`。
 - **DSH 思考档位**：`dsh-provider-set` 会按 4.0.38 规则规范化 `reasoningEfforts`——`false`→`off`（并打印 `[WARN]` 说明改了什么）、只留 `off/minimal/low/medium/high/xhigh/max`、值必须是字符串或 null、清空后删键；遇到无法**无损**规范化的输入（非法档位、错误类型）直接拒绝，而不是静默丢键，写前还会校验最终候选结果。`check --strict` 和 `doctor` 先报出坏档位，preflight 会拦住写入。
 - **不可读条目（4.0.37+）**：`settings_config` / `server_config` 解析失败的行会被 CCS 原样保留、不可编辑/启用、可单独删除、故障转移跳过。`check --strict` 报出这些行，`doctor --audit` 的 `unreadable entries` 段列明细；修之前先确认要不要保留，**不要**盲目重写成默认值。
 - **插件页（4.0.36+，4.0.40 起含 agy）**：只覆盖 claude/codex/grokbuild/mcode/openclaw/pi/agy；对 Codex 只改 `[plugins."<插件>@<市场>"].enabled`；市场只有 claude/codex/grokbuild 能管。本技能不做插件增删。
 - **技能仓库（4.0.34+）**：`skill-upsert --repo-host <host>` 写 `skills.repo_host`；`doctor` 打印 host 分布；非公开仓库令牌在系统凭据管理器，不要尝试读取或搬运。
-- **WAL 与备份（4.0.40+）**：主库 `journal_mode=wal`，旁边有 `cc-switch.db-wal` / `-shm`。**绝不要用 `copy` 拷 `cc-switch.db` 当备份**——只拷主文件读到的可能是旧 schema（实测 v27/24 列，真实库 v29/26 列）。用 `snapshot`（内部 `sqlite3.Connection.backup()`，和 CCS 自己的 `rusqlite::backup` 一致）；`doctor` 会打印 `db journal_mode: … sidecars=…`。
+- **WAL 与备份（4.0.40+）**：主库 `journal_mode=wal`，旁边有 `cc-switch.db-wal` / `-shm`。**绝不要用 `copy` 拷 `cc-switch.db` 当备份**——只拷主文件读到的可能是旧 schema（实测 v27/24 列，真实库 v31/27 列）。用 `snapshot`（内部 `sqlite3.Connection.backup()`，和 CCS 自己的 `rusqlite::backup` 一致）；`doctor` 会打印 `db journal_mode: … sidecars=…`。
 - **skills 源目录跟随设置**：`skillStorageLocation=unified` 时源是 `~/.agents/skills`，不是 `<cc-home>/skills`。`doctor` 打印 `skills_dir: … source=settings.json:<值>`，`skill-upsert` 用同一解析；别写死路径。
 - **CodeBuddy（4.0.41+）/ ZCode（4.0.44+）**：两者的供应商都是结构化文件（`CODEBUDDY_CONFIG_DIR/models.json`、`<ZCODE_HOME>/v2/provider_config.json`），本技能拒绝编辑；CodeBuddy 的 `models.json` 一旦有注释或尾逗号会被 CodeBuddy 整份忽略。
 - **Antigravity 账号（4.0.44+）**：登录/续期/额度查询都在 agy 自己的终端里（`/login`、`/usage`），CCS 不再代为处理；不要试图从 CCS 侧改 Antigravity 账号。
+- **Antigravity 供应商（4.0.45–4.0.46）**：切换式，写 `~/.gemini/config/config.json` 的 `gateway` + `models` + `caCertPath`；4.0.46 起支持路由/故障转移/聚合（`/agy` 前缀）。切换后需重启 Antigravity 桌面版。
+- **云同步加密（4.0.47+）**：设置里 WebDAV/S3 的 `encryptionKey` （AES-256-GCM，留空不加密）只存在本地、不随云同步，不要抄来抄去，也不要手改该子对象。
+- **Qoder（4.0.48+）**：第 19 个应用，schema v31 加 `enabled_qoder`。国际版与国内版是同一个受管应用：目录按 `qoderEdition`（未选过按界面语言，中文即国内版）取 `QODER_CONFIG_DIR`/`~/.qoder` 或 `QODERCN_CONFIG_DIR`/`~/.qoder-cn`。供应商与 MCP 都在该目录 `settings.json`（JSONC 保注释）：`providers`、`model.name`、顶层 `mcpServers`；`doctor` 会打印解析到的版本与目录。
 
 ### MCP `type` 与 Pi 同步（4.0）
 

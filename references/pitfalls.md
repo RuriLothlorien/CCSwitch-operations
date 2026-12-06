@@ -104,4 +104,11 @@
 | 审计工具自己把数据库写成了一半 | v1.8.0 及更早的检查命令都用可写连接打开数据库（`sqlite3.connect`），在 WAL 模式下会顺手创建 `-wal`/`-shm` | v1.8.1+ 的 `doctor` / `check` / 各审计函数统一用 `mode=ro` 的只读连接打开 |
 | 某条记录的 JSON 是数组或 `null`，整个审计直接崩掉 | 旧代码 `json.loads(...).get(...)`，顶层不是对象时抛 `AttributeError: 'list' object has no attribute 'get'` | v1.8.1+ 先判断顶层类型，非对象按「不可读条目」报告并跳过，不再中断整轮检查 |
 | `doctor --audit` 显示 MCP「一致」，Codex 里却跑不起来 | 旧实现只比三方的**服务器名字集合**，同一个名字下命令被换掉也看不出来 | v1.8.1+ 改比**启动定义**（`command`/`args`/`url`/`cwd`），逐条打印双方各在跑什么；`type`、超时、`env`/`headers` 的存法差异**故意不报**（与能否启动无关），live 文件只比名字（Codex 会重写运行时路径） |
+| 在别处直接运行 `agy`，用的还是 Google 登录而不是我选的第三方卡 | 4.0.45 之前 Antigravity 供应商卡是**终端启动式**的，只注入 CCS 卡片「使用此供应商打开终端」启动的进程；4.0.45 起改成**切换式**，写 `~/.gemini/config/config.json` 的 `gateway`，直接运行 agy 也会用这张卡 | 确认 `gateway.enabled` 为 true 且 `gateway.apiKey` 非空；桌面版只在启动时读文件，切换后重启。v1.9.0+ 文档与拒绝文案已按切换式描述 |
+| 切换 Antigravity 供应商后，桌面版还是老账号 | 桌面版只在启动时读 `~/.gemini/config/config.json` | 切换后重启 Antigravity 桌面版；`agy` CLI 不需要 |
+| 换台机器恢复云同步后，加密的备份解不开 | 4.0.47 的 `encryptionKey`（AES-256-GCM）只存在本地、**不随云同步上传**，忘了也无法找回 | 不要把 `encryptionKey` 抄到别处；换设备要在新设备上重新填写同一个密钥 |
+| Qoder 配置改了却没生效，或改到了另一个版本 | 国际版（`~/.qoder`）与国内版（`~/.qoder-cn`）是**两份独立配置**，CCS 只写设置 `qoderEdition` 选中的那一个；未选过时按界面语言（中文 → 国内版） | 先看 `doctor` 的 `qoder_home: … edition=…`，确认容器后再改；v1.9.0+ 已支持 `--qoder` 标志 |
+| Qoder 的自定义供应商被整份拒绝 | `<data-dir>/settings.json` 是 JSONC，注释必须保留；`type`/`protocol`/`authType`/`baseUrl` 与供应商 id 都被整体校验（id 白名单，且不能叫 `qoder`/`constructor`/`prototype`） | 走 CCS 卡片编辑；本技能拒绝 `provider-*` 编辑 qoder |
+| 配置文件开头带 BOM 时，审计突然一条都报不出来 | v1.8.1 及更早的若干读取用裸 `encoding="utf-8"`，BOM 会让 `[mcp_servers.x]` 解析成 `[None]`、MCP 定义变成 `{}`、`type` 检查 0 命中，`tomllib` 还会直接报错 | v1.9.0+ 全部按 `utf-8-sig` 读；不要为了绕开它去删 live 配置里的 BOM |
+| 在 Qoder 里停用了某个 skill，CCS 一启用又回来了 | Qoder 用 `settings.json` 的 `skills.disabled` + `skillOverrides` 停用目录仍在的 skill；CCS 启用时会清掉该 skill 的停用标记 | 要长期停用就在 Qoder 里停，或在 CCS 里关掉该应用的 skill 标志 |
 

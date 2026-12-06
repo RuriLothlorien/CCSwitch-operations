@@ -38,8 +38,8 @@ CC Switch 的配置分散在数据库、`settings.json` 和多个应用的 live 
 
 ## 版本兼容
 
-- 本技能基于 **CC Switch 4.0.44 / Codex 0.169**（数据库 schema v29）设计与测试。4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43 没有数据库迁移；4.0.20 把 v22 升到 v23（MCP `enabled_omp`），4.0.22 把 v23 升到 v24（MCP/Skills `enabled_dsh` 与内部 `session_log_sync.parser_state`），4.0.29 把 v24 升到 v25（MCP/Skills `enabled_copilot`），4.0.31 把 v25 升到 v26（MCP/Skills `enabled_workbuddy`），4.0.34 把 v26 升到 v27（`skills.repo_host` 与 `skill_repos.host`），4.0.41 把 v27 升到 v28（MCP/Skills `enabled_codebuddy`），4.0.44 把 v28 升到 v29（MCP/Skills `enabled_zcode`）。迁移后旧版 CCS 会以“数据库版本过新”拒绝打开——升级前请保留自动备份。
-- 历史库仍按列兼容读取：v17（3.20.0）、v18（3.20.1–3.20.3）、v19（3.20.4）、v20（4.0.16–4.0.17）、v21（4.0.18）、v22（4.0.19）、v23（4.0.20–4.0.21）、v24（4.0.22–4.0.28）、v25（4.0.29–4.0.30）、v26（4.0.31–4.0.33）、v27（4.0.34–4.0.40）、v28（4.0.41–4.0.43）；一旦升级到 v29，旧版 CCS 将无法直接打开数据库。v27 新增的两列无需回填，`NULL` 一律按 `github.com` 读取。
+- 本技能基于 **CC Switch 4.0.48 / Codex 0.169**（数据库 schema v31）设计与测试。4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43、4.0.46、4.0.47 没有数据库迁移；4.0.20 把 v22 升到 v23（MCP `enabled_omp`），4.0.22 把 v23 升到 v24（MCP/Skills `enabled_dsh` 与内部 `session_log_sync.parser_state`），4.0.29 把 v24 升到 v25（MCP/Skills `enabled_copilot`），4.0.31 把 v25 升到 v26（MCP/Skills `enabled_workbuddy`），4.0.34 把 v26 升到 v27（`skills.repo_host` 与 `skill_repos.host`），4.0.41 把 v27 升到 v28（MCP/Skills `enabled_codebuddy`），4.0.44 把 v28 升到 v29（MCP/Skills `enabled_zcode`），4.0.45 把 v29 升到 v30（重建 `proxy_config` 并加 `agy` 行，为 Antigravity 路由/故障转移准备），4.0.48 把 v30 升到 v31（MCP/Skills `enabled_qoder`）。迁移后旧版 CCS 会以“数据库版本过新”拒绝打开——升级前请保留自动备份。
+- 历史库仍按列兼容读取：v17（3.20.0）、v18（3.20.1–3.20.3）、v19（3.20.4）、v20（4.0.16–4.0.17）、v21（4.0.18）、v22（4.0.19）、v23（4.0.20–4.0.21）、v24（4.0.22–4.0.28）、v25（4.0.29–4.0.30）、v26（4.0.31–4.0.33）、v27（4.0.34–4.0.40）、v28（4.0.41–4.0.43）、v29（4.0.44）、v30（4.0.45–4.0.47）；一旦升级到 v31，旧版 CCS 将无法直接打开数据库。v27 新增的两列无需回填，`NULL` 一律按 `github.com` 读取。
 - CCS 4.0 行为变化：**通用配置片段功能已移除**（共享设置直接留在客户端配置文件里并跨切换保留；临时在客户端选的模型/推理强度，切走再切回会恢复为供应商设定值）；新增**聚合（Stack）模式**（Claude Code、Codex，以及 4.0.13 起的 Claude Desktop；按所选模型分发、不提供故障转移，状态在设备本地 `~/.cc-switch/live-state.json`，Claude Code 的发布模型在 `providers.meta.stackModels`）；配置写入改为“只替换关键字段”；MCP 支持 Pi（`~/.pi/agent/mcp.json`，v20 的 `enabled_pi`）；Codex 0.158+ 的 MCP `type` 字段问题已修（CCS 4.0 写入时剥离）；可选压缩 Codex 历史会话（写 `[features] local_thread_store_compression`）。
 - **`common-config` 命令只适用于 CCS ≤ 3.20.4（schema ≤ v19）**；在 v20 上所有 `common-config` 子命令都会被明确拒绝并提示新做法：共享键写客户端 live 配置，供应商专属字段写卡片（`provider-block` / `provider-set-key` / `provider-env`）。
 - mcode 需要 3.20.4+；Pi 需要 4.0+；Antigravity（`--enable-agy`）需要 4.0.18+；Kimi Code（`--enable-kimi`）需要 4.0.19+；Oh My Pi（`--enable-omp`）需要 4.0.20+；DeepSeek Harness（`--enable-dsh`）需要 4.0.22+；GitHub Copilot CLI（`--enable-copilot`）需要 4.0.29+（schema v25）；腾讯 WorkBuddy（`--enable-workbuddy`）需要 4.0.31+（schema v26）。DSH 的配置目录按 **CCS 设置 → `DSH_HOME` → `~/.dsh`** 解析，也可用 `--dsh-home` 显式指定；Copilot 数据目录按 `COPILOT_HOME` → `~/.copilot`、WorkBuddy 按 `WORKBUDDY_CONFIG_DIR` → `~/.workbuddy` 解析，`doctor` 会打印最终路径与来源。
@@ -48,7 +48,9 @@ CC Switch 的配置分散在数据库、`settings.json` 和多个应用的 live 
 - Codex 0.167 已移除 `disable_response_storage`。`check --strict` 会检测遗留行，`repair --mode codex-0167` 可从 live 配置或 provider 卡中清理；CCS 4.0.28 下次切换也会自动清掉 live 中的旧行。
 - 4.0.28 的路由模式可能故意保留内置 `openai` 选择器并写 `openai_base_url` 指向 CCS 本地路由。这属于会话分组契约，不是旧的密钥误路由；本技能的 `codex-0149` 修复会识别并保持该形态。
 - 3.20.x 遗留行为（Codex `model_provider` 缺省卡的接管路由、统一同步的子卡设置、代理重试/超时串写、Kimi/DeepSeek 预设等）与 4.0 的完整变化见 `references/migration.md`。
+- **4.0.45–4.0.48 重点**：**Antigravity 供应商卡改成切换式**（4.0.45）——第三方卡把 Enterprise Gateway 写进 `~/.gemini/config/config.json`，`agy` CLI 与桌面版都读它，直接运行 `agy` 也用选中的卡；官方卡清掉网关回到 Google 登录。4.0.46 起 Antigravity 还支持路由/故障转移/聚合。**云同步支持加密**（4.0.47）：WebDAV/S3 的 `encryptionKey` 用 AES-256-GCM，密钥只存在本地、不随云同步。新增 **Qoder CLI**（4.0.48，schema v31），受管应用达到 19 个；国际版与国内版由设置 `qoderEdition` 决定（未选过按界面语言）。4.0.48 还修了带 UTF-8 BOM 的配置读取失败。
 - **4.0.39–4.0.44 重点**：**数据库改用 WAL 模式**（4.0.40）——直接按文件拷贝 `cc-switch.db` 会丢掉还在 `-wal` 里的提交、副本退回旧 schema，本技能 v1.8.0 起改用 SQLite backup API 取快照；新增 **CodeBuddy**（4.0.41，schema v28）与 **ZCode**（4.0.44，schema v29）两个应用，受管应用达到 18 个；**Antigravity 账号全交给 agy 自己**（登录、续期、额度查询都在 agy 终端里）；插件页从 6 个应用扩到 7 个（加入 Antigravity）；备份新增总大小上限 `backup_max_total_mb`；skills 源目录跟随设置里的 `skillStorageLocation`（`unified` 时是 `~/.agents/skills`）。
+- **v1.9.0 校验改进（不涉及 CCS 版本）**：所有 CCS 自有文本文件统一按 **UTF-8 BOM 兼容**读取，带 BOM 的配置不会再让结构性检查与 MCP 三方对比静默失效。
 - **v1.8.1 校验改进（不涉及 CCS 版本）**：DeepSeek Harness 的思考档位审计改为**按真正的 YAML 规则解析**（此前靠字符串猜，会对手写的合法写法误报），并分「YAML 语法 / 字段规范 / 模型语义」三层检查，同时覆盖 `modelOverrides`；写操作遇到无法无损规范化的输入会**拒绝**而不是静默丢键，写前还会先校验候选结果。审计结论按**致命 / 告警**分开：致命才拦写入，告警只打印；`repair` 以只读建议模式运行，不会因为「有损坏」而拒绝修复。不可读的供应商/MCP 条目不再可能被覆盖或误启用；检查用的数据库连接改为**只读**打开；`doctor --audit` 的 MCP 三方对比从「只比名字」升级为**比定义**（命令、参数、URL、环境变量、启用状态）。
 - **4.0.36–4.0.38 重点**：新增**插件页**（Claude Code、Codex、Grok Build、MiniMax Code、OpenClaw、Pi；前三者还能管插件市场 `[marketplaces]`，Codex 停用插件只改 `[plugins."<插件>@<市场>"]` 的 `enabled`）；技能仓库支持 **GitLab / Gitea / Forgejo** 与**非公开仓库**（令牌存系统凭据管理器、不随云同步）；**读不出来的供应商/MCP 条目会被原样保留**（不可编辑或启用、可单独删除、故障转移跳过）；**DeepSeek Harness 供应商全部消失的根因已修**（YAML 工具把思考档位 `off` 写成 `false` 导致 DSH 判定整段供应商无效，4.0.38 读写时都会纠正，`#9785`）。
 - 操作前可运行 `python scripts/ccs_db.py doctor` 查看 schema、各应用当前模式（直连/路由/聚合）与关键安全告警。
@@ -186,10 +188,10 @@ python scripts/ccs_db.py set-flags --table skills --name my-skill --mcode 1
 如需手动打包为可分发的 zip（例如导入 CC Switch 或手动分享）：
 
 ```bash
-python scripts/build-zip.py --version 1.8.1
+python scripts/build-zip.py --version 1.9.0
 ```
 
-输出：`dist/CCSwitch-operations-v1.8.1.zip`。
+输出：`dist/CCSwitch-operations-v1.9.0.zip`。
 
 ## 文档
 

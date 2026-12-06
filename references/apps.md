@@ -1,4 +1,4 @@
-# 十八大受管应用矩阵（CCS 4.0.44）
+# 十九大受管应用矩阵（CCS 4.0.48）
 
 路径均使用可移植写法：`~` 在 Windows 上等同于 `%USERPROFILE%`；macOS/Linux 为 `$HOME`。
 
@@ -15,19 +15,21 @@
 | pi | 累加 | `~/.pi/agent/models.json` | `~/.pi/agent/skills` | AGENTS.md / SYSTEM.md / APPEND_SYSTEM.md | `~/.pi/agent/mcp.json`（CCS 4.0+，`enabled_pi`；只写连接字段） | 无 |
 | mcode | 累加 | `~/.minimax/config.yaml`（`custom_provider`） | `~/.minimax/skills` | `~/.minimax/AGENTS.md`（单条 ≤32 KiB） | `~/.minimax/mcp.json` | 无 |
 | kimi | 累加 | `~/.kimi-code/config.toml`（`KIMI_CODE_HOME` 可覆盖） | `~/.kimi-code/skills` | `~/.kimi-code/AGENTS.md` | `~/.kimi-code/mcp.json`（stdio/HTTP/SSE，`enabled_kimi`） | 无 |
-| agy | 终端启动时指定供应商 | `~/.gemini/antigravity-cli/settings.json` 为只读现状；卡片 Key/URL 只在 CCS 打开的终端生效 | `~/.gemini/config/skills` | `~/.gemini/config/AGENTS.md` | `~/.gemini/config/mcp_config.json`（stdio/HTTP，无 SSE，`enabled_agy`） | 无 |
+| agy | 切换（4.0.45 起；4.0.46 起支持路由/故障转移/聚合） | 第三方卡写 `~/.gemini/config/config.json` 的 `gateway`（url/apiKey/wireProtocol/customHeaders/modelOptions/enabled）+ `models` + `caCertPath`；官卡清网关回 agy 自己的 Google 登录；`~/.gemini/antigravity-cli/settings.json` 一律不写 | `~/.gemini/config/skills` | `~/.gemini/config/AGENTS.md` | `~/.gemini/config/mcp_config.json`（stdio/HTTP，无 SSE，`enabled_agy`） | 支持（4.0.46+，`proxy_config` 的 `agy` 行） |
 | omp | 累加 | `~/.omp/agent` 或 profile 下的 `models.yml` / `config.yml` | `<omp agent>/skills`（存在即启用） | `<omp agent>/AGENTS.md` | `<omp agent>/mcp.json`（`enabled_omp`） | 无 |
 | dsh | 累加 | CCS `dshConfigDir`、`DSH_HOME` 或 `~/.dsh`；profiles 下的 `cordis.patch.yml`、`.credentials.yaml` | `<dsh-home>/skills`（`enabled_dsh`） | `<dsh-home>/AGENTS.md` | web/desktop/headless/acp profile patches（stdio/HTTP，`enabled_dsh`） | 无 |
 | copilot | 累加 | `COPILOT_HOME` 或 `~/.copilot`；BYOK 供应商在 `providers.json` | `<copilot-home>/skills`（`enabled_copilot`） | `<copilot-home>/copilot-instructions.md` | `<copilot-home>/mcp-config.json`（`enabled_copilot`） | 无；卡片永不进 CCS 路由 |
 | workbuddy | 累加 | `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`；供应商平铺在 `models.json` | `<workbuddy-home>/skills`（`enabled_workbuddy`） | 账号目录下的 `MEMORY.md`（`user-<uid>-<scope>`） | `<workbuddy-home>/mcp.json`（`enabled_workbuddy`） | 无 |
 | codebuddy | 累加（4.0.41+） | `CODEBUDDY_CONFIG_DIR` 或 `~/.codebuddy`；供应商在 `models.json`（**必须严格 JSON**，带注释或尾逗号会被整份忽略），`custom-local:` 前缀；桌面版与 CLI 共用一套 | `<codebuddy-home>/skills`（`enabled_codebuddy`） | `<codebuddy-home>/CODEBUDDY.md` | `<codebuddy-home>/.mcp.json`（回退 `mcp.json`、`.codebuddy.json`，只读一个、不合并；`enabled_codebuddy`） | 无 |
 | zcode | 累加（4.0.44+） | 设置目录或 `~/.zcode`；供应商在 `v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），**CCS 不写 `v2/config.json` 的 provider 字段** | `<zcode-home>/skills`（`enabled_zcode`） | `<zcode-home>/AGENTS.md` | `<zcode-home>/cli/config.json` 顶层 `mcp.servers`（`type: stdio/sse/http`；`apps.zcode` 是唯一开关） | 无 |
+| qoder | 累加（4.0.48+） | 按**版本**解析：国际版 `QODER_CONFIG_DIR` 或 `~/.qoder`，国内版 `QODERCN_CONFIG_DIR` 或 `~/.qoder-cn`（设置 `qoderEdition`，未选过按界面语言，中文即国内版）；供应商在 `<data-dir>/settings.json` 的 `providers`（JSONC 保注释），默认模型 `model.name`（`auto` = 官方自动选模） | `<data-dir>/skills`（`enabled_qoder`；`settings.json` 的 `skills.disabled` + `skillOverrides` 也能停用目录仍在的 skill） | `<data-dir>/AGENTS.md` | 同一 `settings.json` 顶层 `mcpServers`（transport 字段含 `transport`/`cwd`） | 无 |
 
 ## 模式说明
 
 - **切换模式**（claude / codex / gemini / claude-desktop / grokbuild）：只把当前供应商写入 live 配置，切换供应商会重写对应配置文件。
 - **累加模式**（opencode / openclaw / hermes / pi / mcode / kimi / omp / dsh / copilot / workbuddy）：多个供应商共存于原生配置，供应商“启用”等于其配置键存在于原生文件。
-- **Antigravity CLI**：不是普通的全局切换应用。供应商只注入由 CCS 卡片“使用此供应商打开终端”启动的 `agy` 进程；直接在别处运行 `agy` 仍使用它自己的 Google 登录。
+- **Antigravity CLI（4.0.45 起）**：已改成普通的全局切换应用。选中的第三方卡直接把 Enterprise Gateway 写进 `~/.gemini/config/config.json`，`agy` CLI 与 Antigravity 桌面版都读这份文件，所以**直接运行 `agy` 也会用这张卡**；官卡清掉网关块，agy 回到自己的 Google 登录。桌面版只在启动时读文件，切换后要重启。只有当 `gateway.enabled` 为 true **且** `gateway.apiKey` 非空时才算第三方卡生效。
+- **Qoder CLI**：国际版与国内版是**同一个受管应用**，各自独立的数据、账号与 skills 目录，CCS 只写设备上选中的那一个；切换版本时由设置保存重新投影，不搬配置。
 - **聚合（Stack）模式**（CCS 4.0；4.0.13 起支持 claude / codex / claude-desktop）：多家供应商的模型一起出现在客户端模型选择器里，经本地路由按所选模型分发，不提供故障转移；成员和模式状态在设备本地 `~/.cc-switch/live-state.json`，Claude Code 的发布模型在 `providers.meta.stackModels`。内部状态值 `proxy` 在界面和 `doctor` 中显示为 `route`。
 
 ## 各应用要点
@@ -36,7 +38,7 @@
 - **Claude Desktop**：4.0.13 起可直接使用直连/路由/聚合三种模式；需要模型映射的卡不能直连，路由和聚合都要求 CC Switch 保持运行。Desktop 只在启动时读取配置，切换模式、路由目标或聚合成员后必须重启 Desktop。3P 的 MCP/Skills 仍不由 CCS 同步：MCP 手写 3P config，skills 走 `manifest.json`（`syncManaged:false`）+ `cc-switch-managed.json` 手动同步。
 - **Codex**：官方/内置 MCP（如 `openaiDeveloperDocs`）在 `mcp_servers` 表中没有行属正常，不要补录。4.0.25+ 的 `[agents].max_threads` 是客户端全局键并跨供应商保留，应写在 live `config.toml`，不要放进 provider card。Codex 0.167+ 按 provider id 分会话组；直连模式未统一历史时，官方/第三方切换后另一组只读。路由/聚合可保留在 `openai` 桶；统一历史或暂停官方登录会使用 `custom`。`disable_response_storage` 已废弃，不可再加入卡片或 live。CCS 4.0.27+ 把自有 `model_catalog_json` 写成绝对路径，但 4.0.29 起若桌面版开了「在 WSL 中运行 Codex」（`[desktop] runCodexInWindowsSubsystemForLinux = true`），则改回裸文件名——`C:\...` 在 Linux Codex 里是相对路径，启动会报 `os error 2`（#9375）；WSL/UNC 配置目录同理。
 - **Kimi Code（4.0.19+，`kimi`）**：CLI 与桌面版共享 `~/.kimi-code`；多供应商共存，默认模型和子代理引用的供应商不能移除。供应商在 DB 中是结构化 `{provider, models}`，不是本技能 provider-* 命令支持的 TOML/env 形态。
-- **Antigravity（4.0.18+，`agy`）**：`~/.gemini/config` 可能和 Antigravity IDE 共用；修改 MCP/Skills/提示词前确认影响范围。SSE MCP 不支持，应该桥接到 stdio 或流式 HTTP。
+- **Antigravity（4.0.18+，`agy`）**：`~/.gemini/config` 可能和 Antigravity IDE 共用；修改 MCP/Skills/提示词前确认影响范围。SSE MCP 不支持，应该桥接到 stdio 或流式 HTTP。**4.0.45 起供应商是切换式的**：第三方卡写 `config.json` 的 `gateway` / `models` / `caCertPath`，官卡清网关；网关与 Google 登录互斥。非当前 Key 卡仍可“打开终端”：CCS 会清掉所有已导出的 `AGY_LLM_GATEWAY_*` 变量（它们会逐字段覆盖文件），并带专属 `--gemini_dir` 启动，该目录里只有 `config/config.json` 是真文件、其余都链回共享目录。卡片的 Key 保存在该文件里，provider-* 命令因此拒绝编辑 agy 供应商。
 - **Oh My Pi（4.0.20+，`omp`）**：agent 目录可能是默认目录或 `OMP_PROFILE`/`PI_PROFILE` 选中的 profile，也受 `PI_CONFIG_DIR`、`PI_CODING_AGENT_DIR` 和 CCS 目录覆盖影响。供应商是 `models.yml`，可能含 anchors/tags/flow YAML；provider-* 命令必须拒绝。
 - **DeepSeek Harness（4.0.22+，`dsh`）**：数据根优先使用 CCS 4.0.26+ 的 `dshConfigDir`，其次 `DSH_HOME`，最后 `~/.dsh`。Web/Desktop/已初始化的 headless/acp 共用同一供应商和 MCP 集合；每个 profile 分别写 `cordis.patch.yml`，凭据只在 `.credentials.yaml`。模型输入只写 `text`/`image`，其他模态会被过滤；headless 使用存放的 Key 时会自动恢复 credentials store，但保留用户显式配置。使用 `dsh-provider-get/set/remove`，不要直接写 YAML 或 DB。
 - **GitHub Copilot CLI（4.0.29+，`copilot`）**：数据目录按 `COPILOT_HOME` → `~/.copilot` 解析，`providers.json` 可用 `COPILOT_PROVIDERS_CONFIG` 指向别处。一张 BYOK 卡＝一个供应商条目＋它自己的模型，靠卡片 id 关联；`/model` 里显示为 `<卡片id>/<模型>`。CCS 只动属于自己的条目，其他条目与顺序原样保留；写入前按 Copilot 规则校验整份文档，因为写坏会让 Copilot 完全起不来。官方登录卡不写任何文件。这些卡是累加的，**永远不经过 CCS 本地路由**，provider-* 命令必须拒绝。打开终端时 CCS 会清掉 `COPILOT_PROVIDER_*` 环境变量——只要进程环境里有 `COPILOT_PROVIDER_BASE_URL`，Copilot 就不再读 `providers.json`。
@@ -45,7 +47,7 @@
 
 ## 插件页（CCS 4.0.36+；4.0.40 起含 Antigravity）
 
-「插件」页面只覆盖下列 7 个应用，其余应用（含 CodeBuddy、ZCode）没有插件概念，不要试图给它们写插件条目：
+「插件」页面只覆盖下列 7 个应用，其余应用（含 CodeBuddy、ZCode、Qoder）没有插件概念，不要试图给它们写插件条目：
 
 | 应用 | 安装/启用/更新/卸载 | 插件市场（`[marketplaces]`） |
 | --- | --- | --- |

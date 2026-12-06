@@ -109,6 +109,7 @@ APP_TYPES = (
     "workbuddy",
     "codebuddy",
     "zcode",
+    "qoder",
 )
 
 # CC Switch 4.0 (schema v20) removed the common-config snippet; the DB may
@@ -146,6 +147,7 @@ FLAG_COLUMNS = (
     ("workbuddy", "enabled_workbuddy"),
     ("codebuddy", "enabled_codebuddy"),
     ("zcode", "enabled_zcode"),
+    ("qoder", "enabled_qoder"),
 )
 
 # Only these app types have a common-config snippet and the per-provider
@@ -629,9 +631,9 @@ def _reject_structured_provider_edit(app_type):
     """Refuse provider shapes this helper cannot safely edit.
 
     MiniMax Code uses YAML custom-provider entries, Kimi Code uses a structured
-    `{provider, models}` JSON object, and Antigravity cards inject a provider
-    only into the terminal CCS launches. Do not pretend the TOML/env helpers
-    support these formats.
+    `{provider, models}` JSON object, and Antigravity cards own the gateway
+    block in `~/.gemini/config/config.json` (switch-based since CCS 4.0.45).
+    Do not pretend the TOML/env helpers support these formats.
     """
     if app_type == "mcode":
         raise SystemExit(
@@ -648,10 +650,14 @@ def _reject_structured_provider_edit(app_type):
         )
     if app_type == "agy":
         raise SystemExit(
-            "Antigravity provider cards are launch-time only: they affect an agy process started "
-            "from the card's 'Open terminal with this provider' action, not a directly launched "
-            "agy. This helper manages agy prompts, skills and MCP flags only; use the CC Switch "
-            "card for providers."
+            "Antigravity provider cards are switch-based since CCS 4.0.45: the selected card writes "
+            "the Enterprise Gateway block (gateway.url / gateway.apiKey / gateway.wireProtocol / "
+            "gateway.customHeaders / gateway.modelOptions) plus the card's models list into "
+            "~/.gemini/config/config.json, and both the agy CLI and the Antigravity desktop app "
+            "read that file. The official card clears the gateway block and returns agy to its own "
+            "Google login. provider-block/provider-env/provider-set-key do not support agy because "
+            "the file carries the key and CCS validates and writes it as a whole document; use the "
+            "CC Switch card. This helper manages agy prompts, skills and MCP flags only."
         )
     if app_type == "omp":
         raise SystemExit(
@@ -693,6 +699,18 @@ def _reject_structured_provider_edit(app_type):
             "plus providerOrder) and are validated as a whole document before CCS writes them; CCS "
             "never writes provider fields into v2/config.json. This helper manages zcode prompts, "
             "skills and MCP flags only; use the CC Switch card for providers."
+        )
+    if app_type == "qoder":
+        raise SystemExit(
+            "Qoder CLI providers live in <QODER_CONFIG_DIR or ~/.qoder>/settings.json (global "
+            "edition) or <QODERCN_CONFIG_DIR or ~/.qoder-cn>/settings.json (cn edition) under "
+            "'providers', and the default model is settings['model']['name'] ('auto' means the "
+            "official auto-picker). The file is JSONC with comments CCS must preserve, provider ids "
+            "are whitelisted ([A-Za-z0-9._-], not 'qoder'/'constructor'/'prototype'), and type / "
+            "protocol / authType / baseUrl are validated as a whole document before CCS writes "
+            "them. Which edition applies comes from settings 'qoderEdition' and otherwise falls "
+            "back to the UI language. This helper manages qoder prompts, skills and MCP flags "
+            "only; use the CC Switch card for providers."
         )
 
 
@@ -933,6 +951,46 @@ def workbuddy_home():
     return Path.home() / ".workbuddy", "default"
 
 
+QODER_EDITIONS = ("global", "cn")
+
+
+def qoder_edition(cc_home):
+    """Resolve which Qoder CLI edition CCS manages (CCS 4.0.48+).
+
+    Upstream `qoder_config::edition_for` reads the device setting
+    `qoderEdition`; when it was never chosen it falls back to the UI language,
+    where a Chinese UI means the cn edition. Return `(edition, source)`.
+    """
+    settings = read_ccs_settings(cc_home)
+    chosen = settings.get("qoderEdition")
+    if isinstance(chosen, str):
+        value = chosen.strip().lower()
+        if value in QODER_EDITIONS:
+            return value, "settings.json:qoderEdition"
+    language = settings.get("language")
+    if isinstance(language, str) and language.strip():
+        edition = "cn" if language.strip().lower().startswith("zh") else "global"
+        return edition, f"settings.json:language={language}"
+    return "global", "default"
+
+
+def qoder_home(edition):
+    """Qoder CLI data dir: `QODER_CONFIG_DIR`/`QODERCN_CONFIG_DIR`, else ~/.qoder[-cn]."""
+    variable, directory = (
+        ("QODERCN_CONFIG_DIR", ".qoder-cn")
+        if edition == "cn"
+        else ("QODER_CONFIG_DIR", ".qoder")
+    )
+    env = os.environ.get(variable)
+    if env:
+        return Path(env).expanduser(), variable
+    return Path.home() / directory, "default"
+
+
+def qoder_settings_path(edition):
+    return qoder_home(edition)[0] / "settings.json"
+
+
 def workbuddy_system_shared_data_dir():
     """Shared CodeBuddy data root that holds the desktop account info file.
 
@@ -976,7 +1034,7 @@ def workbuddy_prompt_dir(home):
         return root, "no-account-info"
     info = shared / "auth" / "workbuddy-desktop.info"
     try:
-        payload = json.loads(info.read_text(encoding="utf-8"))
+        payload = json.loads(info.read_text(encoding="utf-8-sig"))
     except Exception:
         return root, "no-account-info"
     account = payload.get("account") if isinstance(payload, dict) else None
@@ -2068,6 +2126,7 @@ def cmd_set_flags(args):
             "enabled_dsh needs 4.0.22+, enabled_copilot needs 4.0.29+ (schema v25), "
             "enabled_workbuddy needs 4.0.31+ (schema v26), enabled_codebuddy needs "
             "4.0.41+ (schema v28), enabled_zcode needs 4.0.44+ (schema v29), "
+            "enabled_qoder needs 4.0.48+ (schema v31), "
             "enabled_mcode needs 3.20.4+)"
         )
     wants_on = any(updates.get(col) for col in updates)
@@ -2357,6 +2416,13 @@ def cmd_doctor(args):
         f"prompt_dir={wb_prompt_dir}  account={wb_prompt_state}"
     )
 
+    q_edition, q_source = qoder_edition(cc_home)
+    q_dir, q_dir_source = qoder_home(q_edition)
+    print(
+        f"qoder_home: {q_dir}  edition={q_edition}  source={q_source}  "
+        f"dir_source={q_dir_source}  settings_exists={(q_dir / 'settings.json').exists()}"
+    )
+
     if common_config_removed(db_path):
         print(
             "common-config: removed in CC Switch 4.0 (schema v20) — "
@@ -2365,7 +2431,7 @@ def cmd_doctor(args):
     state_file = device_state_path()
     if state_file.exists():
         try:
-            state = json.loads(state_file.read_text(encoding="utf-8"))
+            state = json.loads(state_file.read_text(encoding="utf-8-sig"))
             if not isinstance(state, dict):
                 raise ValueError("top-level JSON value is not an object")
             if not isinstance(state.get("apps") or {}, dict):
@@ -2467,7 +2533,7 @@ def cmd_doctor(args):
         cfg_path = codex_config_path()
         live_available = cfg_path.exists()
         if live_available:
-            live = _codex_mcp_definitions(cfg_path.read_text(encoding="utf-8"))
+            live = _codex_mcp_definitions(read_text(cfg_path))
         for r in con.execute(
             "SELECT id, name, settings_config FROM providers WHERE app_type='codex'"
         ):
@@ -4270,7 +4336,7 @@ def collect_structural_issues(
         cfg = codex_config_path()
         if cfg.exists():
             try:
-                text = cfg.read_text(encoding="utf-8")
+                text = read_text(cfg).lstrip("\ufeff")
             except Exception:
                 text = ""
             for iss in find_header_issues(text, is_provider_config=False):
@@ -4636,8 +4702,8 @@ def _compare_db(cur_db, snap_db):
     cfg_b = codex_config_path()
     if cfg_a.exists() and cfg_b.exists():
         d = list(difflib.unified_diff(
-            cfg_a.read_text(encoding="utf-8").splitlines(),
-            cfg_b.read_text(encoding="utf-8").splitlines(),
+            read_text(cfg_a).lstrip("\ufeff").splitlines(),
+            read_text(cfg_b).lstrip("\ufeff").splitlines(),
             "snapshot", "current", lineterm="",
         ))
         print("== config.toml ==")
@@ -4702,7 +4768,7 @@ def cmd_repair(args):
 
     if target == "config.toml":
         path = codex_config_path()
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        text = read_text(path) if path.exists() else ""
         new_text = text
         moved = []
         removed = []
@@ -4987,6 +5053,7 @@ def build_parser():
             "enable_hermes", "enable_grokbuild", "enable_mcode", "enable_pi",
             "enable_agy", "enable_kimi", "enable_omp", "enable_dsh",
             "enable_copilot", "enable_workbuddy", "enable_codebuddy", "enable_zcode",
+            "enable_qoder",
         ):
             sp.add_argument(f"--{flag.replace('_', '-')}", dest=flag, action="store_true", default=False)
 
@@ -5085,6 +5152,7 @@ def build_parser():
     for key in (
         "codex", "claude", "gemini", "opencode", "hermes", "grokbuild", "mcode", "pi",
         "agy", "kimi", "omp", "dsh", "copilot", "workbuddy", "codebuddy", "zcode",
+        "qoder",
     ):
         f.add_argument(f"--{key}", type=int, choices=(0, 1), default=None, help="1 = enable, 0 = disable")
     f.set_defaults(func=cmd_set_flags)
