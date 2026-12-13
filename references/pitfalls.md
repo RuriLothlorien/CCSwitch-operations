@@ -110,5 +110,11 @@
 | Qoder 配置改了却没生效，或改到了另一个版本 | 国际版（`~/.qoder`）与国内版（`~/.qoder-cn`）是**两份独立配置**，CCS 只写设置 `qoderEdition` 选中的那一个；未选过时按界面语言（中文 → 国内版） | 先看 `doctor` 的 `qoder_home: … edition=…`，确认容器后再改；v1.9.0+ 已支持 `--qoder` 标志 |
 | Qoder 的自定义供应商被整份拒绝 | `<data-dir>/settings.json` 是 JSONC，注释必须保留；`type`/`protocol`/`authType`/`baseUrl` 与供应商 id 都被整体校验（id 白名单，且不能叫 `qoder`/`constructor`/`prototype`） | 走 CCS 卡片编辑；本技能拒绝 `provider-*` 编辑 qoder |
 | 配置文件开头带 BOM 时，审计突然一条都报不出来 | v1.8.1 及更早的若干读取用裸 `encoding="utf-8"`，BOM 会让 `[mcp_servers.x]` 解析成 `[None]`、MCP 定义变成 `{}`、`type` 检查 0 命中，`tomllib` 还会直接报错 | v1.9.0+ 全部按 `utf-8-sig` 读；不要为了绕开它去删 live 配置里的 BOM |
+| 设了「应用配置」里的目录，改动却不生效 / 改到了旧路径 | 4.0.49 起每个应用都能单独指定配置目录，且**优先于该应用自己的环境变量**（只展开开头 `~`）；本技能 v1.10.0 之前只认环境变量，会一边读旧目录一边被 CCS 写到新目录 | 先看 `doctor` 的 `config dir overrides:` 与对应 `…_home: … dir_source=…`；v1.10.0+ 全部路径解析都跟随设置 |
+| WorkBuddy 的改动没落在我预期的目录 | 4.0.52 把国际版（`~/.workbuddy-ai`）与国内版（`~/.workbuddy`）合并成一个应用，由 `workbuddyEdition` 决定，未设置时按界面语言（中文 → 国内版）；两个版本是**两份独立数据** | 看 `doctor` 的 `workbuddy_home: … edition=…`；要换版本就在 CCS 设置里改 `workbuddyEdition` |
+| `doctor --audit` 不再报 `node_repl` / `computer-use` 的 MCP 漂移，是不是漏检了 | 4.0.53 起它们是 **Codex 自管条目**（`CODEX_UNMANAGED_MCP_SERVERS`），Codex 会按自己的版本化运行时路径重写；CCS 与 `doctor --audit` 都故意跳过 | 不是漏检：要开/关就在 Codex 里改，别用 `mcp-upsert` 接管（那正是反复弹 UAC 的成因） |
+| Codex 报 `modelProviderNotConfigured`，旧会话打不开 | Codex 0.168+ 用会话创建时记录的 `model_provider` 续接；CCS 4.0.53 之前会把所有第三方卡改成 `custom` 并删掉用户自己那张表 | 用 4.0.53+：只有 CCS 自建卡写 `custom`，其它 id 原样保留；本技能的 `repair --mode codex-0149` 也不改写非活跃表 |
+| 合法卡片被报「`model_provider = "gcp"` 缺表」 | Codex 0.177 把 `gcp` 与 Bedrock 一起当作内置供应商（保留 id 恰好六个）；v1.9.0 及更早的技能只认 0.148/0.149 的名单 | 升到 v1.10.0+；`gcp` 卡不需要也**不应该**建 `[model_providers.gcp]` 表 |
+| OpenCode 的 MCP 列表里多出 `servers`、`timeout` 两条 | OpenCode v2 把 MCP 放在 `mcp.servers` 下、`mcp.timeout` 是共享默认值；把 `mcp` 当扁平映射读就会把它们当成两个服务器 | 4.0.53 起 CCS 两种写法都读、按文件既有写法写；手改时别往 `mcp` 顶层塞服务器 |
 | 在 Qoder 里停用了某个 skill，CCS 一启用又回来了 | Qoder 用 `settings.json` 的 `skills.disabled` + `skillOverrides` 停用目录仍在的 skill；CCS 启用时会清掉该 skill 的停用标记 | 要长期停用就在 Qoder 里停，或在 CCS 里关掉该应用的 skill 标志 |
 

@@ -1,4 +1,6 @@
-# 十九大受管应用矩阵（CCS 4.0.48）
+# 十九大受管应用矩阵（CCS 4.0.53）
+
+> **从 4.0.49 起每个应用都能在「设置 → 应用配置」里单独指定配置目录**，该设置**优先于应用自己的环境变量**（只展开开头 `~`，其余按字面路径）。本技能 v1.10.0 起所有路径解析都跟随该设置，`doctor` 会打印 `config dir overrides:` 一行列出所有已设置的目录。下面矩阵里写的环境变量 / 默认路径是**未设置覆盖时**的取值。
 
 路径均使用可移植写法：`~` 在 Windows 上等同于 `%USERPROFILE%`；macOS/Linux 为 `$HOME`。
 
@@ -9,7 +11,7 @@
 | claude-desktop | 切换（直连/路由/聚合，4.0.13+） | 1P `<roaming-app-data>\Claude\claude_desktop_config.json`；3P `<local-app-data>\Claude-3p\...` | 不走 CCS skill 同步（3P 手动 manifest） | DB(prompts) | 手动 JSON | 路由/聚合支持，无故障转移 |
 | gemini | 切换（直连/路由） | `~/.gemini/` | `~/.gemini/skills` | DB(prompts) | provider config | 支持 |
 | grokbuild | 切换（直连/路由） | `~/.grok/` | `~/.grok/skills` | DB(prompts) | provider config | 支持 |
-| opencode | 累加 | `~/.config/opencode/` | `~/.config/opencode/skills` | DB(prompts) | provider config | 无 |
+| opencode | 累加 | `~/.config/opencode/` | `~/.config/opencode/skills` | DB(prompts) | provider config；MCP 在 `opencode.json` 的 `mcp` 下：**v2 原生写法是 `mcp.servers.<name>`**（`mcp.timeout` 是共享默认值，不是服务器），v1 是扁平的 `mcp.<name>`；同名时原生条目优先（4.0.53） | 无 |
 | openclaw | 累加 | `~/.openclaw/openclaw.json` | `~/.openclaw/skills` | DB(prompts) | provider config | 无 |
 | hermes | 累加 | hermes 配置目录 | hermes 配置目录/skills | DB(prompts) | provider config | 无 |
 | pi | 累加 | `~/.pi/agent/models.json` | `~/.pi/agent/skills` | AGENTS.md / SYSTEM.md / APPEND_SYSTEM.md | `~/.pi/agent/mcp.json`（CCS 4.0+，`enabled_pi`；只写连接字段） | 无 |
@@ -19,7 +21,7 @@
 | omp | 累加 | `~/.omp/agent` 或 profile 下的 `models.yml` / `config.yml` | `<omp agent>/skills`（存在即启用） | `<omp agent>/AGENTS.md` | `<omp agent>/mcp.json`（`enabled_omp`） | 无 |
 | dsh | 累加 | CCS `dshConfigDir`、`DSH_HOME` 或 `~/.dsh`；profiles 下的 `cordis.patch.yml`、`.credentials.yaml` | `<dsh-home>/skills`（`enabled_dsh`） | `<dsh-home>/AGENTS.md` | web/desktop/headless/acp profile patches（stdio/HTTP，`enabled_dsh`） | 无 |
 | copilot | 累加 | `COPILOT_HOME` 或 `~/.copilot`；BYOK 供应商在 `providers.json` | `<copilot-home>/skills`（`enabled_copilot`） | `<copilot-home>/copilot-instructions.md` | `<copilot-home>/mcp-config.json`（`enabled_copilot`） | 无；卡片永不进 CCS 路由 |
-| workbuddy | 累加 | `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`；供应商平铺在 `models.json` | `<workbuddy-home>/skills`（`enabled_workbuddy`） | 账号目录下的 `MEMORY.md`（`user-<uid>-<scope>`） | `<workbuddy-home>/mcp.json`（`enabled_workbuddy`） | 无 |
+| workbuddy | 累加 | **两个版本共用一个应用**（4.0.52）：`workbuddyEdition` 为 `global` 时用 `~/.workbuddy-ai`（WorkBuddy AI），`cn` 时用 `~/.workbuddy`；未设置时按界面语言（中文 → `cn`）。目录优先级为 `workbuddyAiConfigDir`/`workbuddyConfigDir` → `WORKBUDDY_CONFIG_DIR` → 版本默认目录。供应商平铺在 `models.json` | `<workbuddy-home>/skills`（`enabled_workbuddy`） | 账号目录下的 `MEMORY.md`（`user-<uid>-<scope>`） | `<workbuddy-home>/mcp.json`（`enabled_workbuddy`） | 无 |
 | codebuddy | 累加（4.0.41+） | `CODEBUDDY_CONFIG_DIR` 或 `~/.codebuddy`；供应商在 `models.json`（**必须严格 JSON**，带注释或尾逗号会被整份忽略），`custom-local:` 前缀；桌面版与 CLI 共用一套 | `<codebuddy-home>/skills`（`enabled_codebuddy`） | `<codebuddy-home>/CODEBUDDY.md` | `<codebuddy-home>/.mcp.json`（回退 `mcp.json`、`.codebuddy.json`，只读一个、不合并；`enabled_codebuddy`） | 无 |
 | zcode | 累加（4.0.44+） | 设置目录或 `~/.zcode`；供应商在 `v2/provider_config.json`（`config.modelConfigRules` + `providerOrder`），**CCS 不写 `v2/config.json` 的 provider 字段** | `<zcode-home>/skills`（`enabled_zcode`） | `<zcode-home>/AGENTS.md` | `<zcode-home>/cli/config.json` 顶层 `mcp.servers`（`type: stdio/sse/http`；`apps.zcode` 是唯一开关） | 无 |
 | qoder | 累加（4.0.48+） | 按**版本**解析：国际版 `QODER_CONFIG_DIR` 或 `~/.qoder`，国内版 `QODERCN_CONFIG_DIR` 或 `~/.qoder-cn`（设置 `qoderEdition`，未选过按界面语言，中文即国内版）；供应商在 `<data-dir>/settings.json` 的 `providers`（JSONC 保注释），默认模型 `model.name`（`auto` = 官方自动选模） | `<data-dir>/skills`（`enabled_qoder`；`settings.json` 的 `skills.disabled` + `skillOverrides` 也能停用目录仍在的 skill） | `<data-dir>/AGENTS.md` | 同一 `settings.json` 顶层 `mcpServers`（transport 字段含 `transport`/`cwd`） | 无 |

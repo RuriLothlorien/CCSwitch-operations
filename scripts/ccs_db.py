@@ -165,6 +165,7 @@ def default_cc_home() -> Path:
 def resolve_paths(args) -> tuple:
     cc_home = Path(args.cc_home).expanduser() if args.cc_home else default_cc_home()
     db_path = Path(args.db).expanduser() if args.db else cc_home / "cc-switch.db"
+    set_active_cc_home(cc_home)
     return cc_home, db_path
 
 
@@ -179,6 +180,81 @@ def read_ccs_settings(cc_home):
     except Exception:
         return {}
     return obj if isinstance(obj, dict) else {}
+
+
+# CC Switch 4.0.49 lets every managed app point at a custom config directory.
+# The device setting wins over that app's own environment variable, matching
+# upstream `settings::get_override_dir` (src-tauri/src/settings.rs) and
+# `resolve_override_path`, which expands only a leading `~` / `~/` and treats
+# everything else literally.
+DIRECTORY_FIELDS = {
+    "claude": "claudeConfigDir",
+    "claude-desktop": "claudeDesktopConfigDir",
+    "codex": "codexConfigDir",
+    "gemini": "geminiConfigDir",
+    "grokbuild": "grokConfigDir",
+    "opencode": "opencodeConfigDir",
+    "openclaw": "openclawConfigDir",
+    "hermes": "hermesConfigDir",
+    "pi": "piConfigDir",
+    "mcode": "mcodeConfigDir",
+    "kimi": "kimiConfigDir",
+    "dsh": "dshConfigDir",
+    "agy": "agyConfigDir",
+    "omp": "ompConfigDir",
+    "copilot": "copilotConfigDir",
+    "workbuddy": "workbuddyConfigDir",
+    "codebuddy": "codebuddyConfigDir",
+    "zcode": "zcodeConfigDir",
+    "qoder": "qoderConfigDir",
+}
+
+# Edition-split apps keep one override field per edition (CCS 4.0.52 / 4.0.48).
+EDITION_DIRECTORY_FIELDS = {
+    "qoder": {"cn": "qoderCnConfigDir"},
+    "workbuddy": {"global": "workbuddyAiConfigDir"},
+}
+
+_ACTIVE_CC_HOME = None
+
+
+def set_active_cc_home(cc_home):
+    """Remember the resolved cc-home so path helpers can consult settings.json."""
+    global _ACTIVE_CC_HOME
+    _ACTIVE_CC_HOME = Path(cc_home) if cc_home else None
+
+
+def active_cc_home():
+    return _ACTIVE_CC_HOME if _ACTIVE_CC_HOME is not None else default_cc_home()
+
+
+def expand_override_path(raw):
+    """Mirror upstream `resolve_override_path`: only `~` and `~/` expand."""
+    if raw == "~":
+        return Path.home()
+    if raw.startswith("~/") or raw.startswith("~\\"):
+        parts = [part for part in re.split(r"[/\\]", raw[2:]) if part]
+        return Path.home().joinpath(*parts) if parts else Path.home()
+    return Path(raw)
+
+
+def config_dir_override(app_type, cc_home=None, edition=None):
+    """The per-app directory override, as `(path, source)` or `(None, None)`.
+
+    CC Switch 4.0.49 added these fields for all 19 apps; 4.0.48 added the Qoder
+    pair and 4.0.52 the WorkBuddy pair. An empty or blank value means "use the
+    app's own default", so the caller falls back to the environment variable.
+    """
+    field = DIRECTORY_FIELDS.get(app_type)
+    if edition and app_type in EDITION_DIRECTORY_FIELDS:
+        field = EDITION_DIRECTORY_FIELDS[app_type].get(edition, field)
+    if not field:
+        return None, None
+    settings = read_ccs_settings(cc_home or active_cc_home())
+    raw = settings.get(field)
+    if isinstance(raw, str) and raw.strip():
+        return expand_override_path(raw.strip()), f"settings.json:{field}"
+    return None, None
 
 
 def resolve_skills_root(cc_home):
@@ -452,6 +528,15 @@ def cmd_mcp_upsert(args):
     col_names = [col for _, col in flag_cols]
     values = _flag_values(args, flag_cols)
     notes = _unavailable_flag_notes("mcp_servers", flag_cols, args)
+    if args.name in CODEX_UNMANAGED_MCP_SERVERS:
+        con.close()
+        raise SystemExit(
+            f"{args.name} is a Codex-managed MCP entry (CC Switch 4.0.53 "
+            "CODEX_UNMANAGED_MCP_SERVERS): Codex writes and rewrites it itself "
+            "with its own runtime paths, and CC Switch deliberately preserves "
+            "whatever the live config holds. Managing it here would fight Codex "
+            "on every upgrade — enable or disable it in Codex instead"
+        )
     existing = cur.execute(
         "SELECT id, server_config FROM mcp_servers WHERE name=?", (args.name,)
     ).fetchone()
@@ -927,8 +1012,15 @@ def dsh_home(args, cc_home=None):
     return resolve_dsh_home(args, cc_home=cc_home)[0]
 
 
-def copilot_home():
-    """GitHub Copilot CLI data dir (CCS 4.0.29+): `COPILOT_HOME`, else `~/.copilot`."""
+def copilot_home(cc_home=None):
+    """GitHub Copilot CLI data dir (CCS 4.0.29+).
+
+    CC Switch 4.0.49+ Settings > App Config directory wins over `COPILOT_HOME`,
+    which wins over `~/.copilot`.
+    """
+    override, source = config_dir_override("copilot", cc_home)
+    if override:
+        return override, source
     env = os.environ.get("COPILOT_HOME")
     if env:
         return Path(env).expanduser(), "COPILOT_HOME"
@@ -943,12 +1035,48 @@ def copilot_providers_path(home):
     return Path(home) / "providers.json", "default"
 
 
-def workbuddy_home():
-    """Tencent WorkBuddy data dir (CCS 4.0.31+): `WORKBUDDY_CONFIG_DIR`, else `~/.workbuddy`."""
+WORKBUDDY_EDITIONS = ("cn", "global")
+
+
+def workbuddy_edition(cc_home=None):
+    """Which WorkBuddy edition CCS manages (CCS 4.0.52+).
+
+    WorkBuddy AI (international, `~/.workbuddy-ai`) and WorkBuddy (cn,
+    `~/.workbuddy`) are one managed app. Upstream
+    `workbuddy_config::edition_for` reads `workbuddyEdition` and otherwise falls
+    back to the UI language, where a Chinese UI means the cn edition. Unlike
+    Qoder, this is not purely cosmetic: the two editions use different data
+    dirs, so a wrong guess reads the wrong files. Return `(edition, source)`.
+    """
+    settings = read_ccs_settings(cc_home or active_cc_home())
+    chosen = settings.get("workbuddyEdition")
+    if isinstance(chosen, str):
+        value = chosen.strip().lower()
+        if value in WORKBUDDY_EDITIONS:
+            return value, "settings.json:workbuddyEdition"
+    language = settings.get("language")
+    if isinstance(language, str) and language.strip():
+        edition = "cn" if language.strip().lower().startswith("zh") else "global"
+        return edition, f"settings.json:language={language}"
+    return "global", "default"
+
+
+def workbuddy_home(cc_home=None, edition=None):
+    """Tencent WorkBuddy data dir (CCS 4.0.31+; edition-split since 4.0.52).
+
+    Precedence: the edition's Settings > App Config directory, then
+    `WORKBUDDY_CONFIG_DIR`, then `~/.workbuddy-ai` (global) or `~/.workbuddy`.
+    """
+    if edition is None:
+        edition = workbuddy_edition(cc_home)[0]
+    override, source = config_dir_override("workbuddy", cc_home, edition=edition)
+    if override:
+        return override, source
     env = os.environ.get("WORKBUDDY_CONFIG_DIR")
     if env:
         return Path(env).expanduser(), "WORKBUDDY_CONFIG_DIR"
-    return Path.home() / ".workbuddy", "default"
+    folder = ".workbuddy-ai" if edition == "global" else ".workbuddy"
+    return Path.home() / folder, "default"
 
 
 QODER_EDITIONS = ("global", "cn")
@@ -974,8 +1102,15 @@ def qoder_edition(cc_home):
     return "global", "default"
 
 
-def qoder_home(edition):
-    """Qoder CLI data dir: `QODER_CONFIG_DIR`/`QODERCN_CONFIG_DIR`, else ~/.qoder[-cn]."""
+def qoder_home(edition, cc_home=None):
+    """Qoder CLI data dir: the edition's Settings override, then the env var.
+
+    Precedence (CCS 4.0.49): `qoderConfigDir` / `qoderCnConfigDir`, then
+    `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR`, then `~/.qoder` / `~/.qoder-cn`.
+    """
+    override, source = config_dir_override("qoder", cc_home, edition=edition)
+    if override:
+        return override, source
     variable, directory = (
         ("QODERCN_CONFIG_DIR", ".qoder-cn")
         if edition == "cn"
@@ -987,8 +1122,8 @@ def qoder_home(edition):
     return Path.home() / directory, "default"
 
 
-def qoder_settings_path(edition):
-    return qoder_home(edition)[0] / "settings.json"
+def qoder_settings_path(edition, cc_home=None):
+    return qoder_home(edition, cc_home)[0] / "settings.json"
 
 
 def workbuddy_system_shared_data_dir():
@@ -2401,27 +2536,44 @@ def cmd_doctor(args):
     )
     print(f"dsh_home:   {dsh_dir}  source={dsh_source}")
 
-    copilot_dir, copilot_source = copilot_home()
+    copilot_dir, copilot_source = copilot_home(cc_home)
     copilot_providers, copilot_providers_source = copilot_providers_path(copilot_dir)
     print(
         f"copilot_home: {copilot_dir}  source={copilot_source}  "
         f"providers={copilot_providers}  source={copilot_providers_source}  "
         f"exists={copilot_providers.exists()}"
     )
-    wb_dir, wb_source = workbuddy_home()
+    wb_edition, wb_edition_source = workbuddy_edition(cc_home)
+    wb_dir, wb_source = workbuddy_home(cc_home, edition=wb_edition)
     wb_prompt_dir, wb_prompt_state = workbuddy_prompt_dir(wb_dir)
     print(
-        f"workbuddy_home: {wb_dir}  source={wb_source}  "
+        f"workbuddy_home: {wb_dir}  edition={wb_edition}  "
+        f"source={wb_edition_source}  dir_source={wb_source}  "
         f"models_exists={(wb_dir / 'models.json').exists()}  "
         f"prompt_dir={wb_prompt_dir}  account={wb_prompt_state}"
     )
 
     q_edition, q_source = qoder_edition(cc_home)
-    q_dir, q_dir_source = qoder_home(q_edition)
+    q_dir, q_dir_source = qoder_home(q_edition, cc_home)
     print(
         f"qoder_home: {q_dir}  edition={q_edition}  source={q_source}  "
         f"dir_source={q_dir_source}  settings_exists={(q_dir / 'settings.json').exists()}"
     )
+
+    overrides = []
+    for app_type, field in DIRECTORY_FIELDS.items():
+        edition = None
+        if app_type == "qoder":
+            edition = q_edition
+        elif app_type == "workbuddy":
+            edition = wb_edition
+        resolved, source = config_dir_override(app_type, cc_home, edition=edition)
+        if resolved:
+            overrides.append(f"{app_type}={resolved} ({source})")
+    if overrides:
+        print("config dir overrides: " + "  ".join(overrides))
+    else:
+        print("config dir overrides: none (each app uses its own default/env var)")
 
     if common_config_removed(db_path):
         print(
@@ -2600,6 +2752,19 @@ CODEX_OBSOLETE_TOP_LEVEL_KEYS = {
     ),
 }
 
+# Built-in providers that authenticate from the environment (Bedrock/GCP ADC)
+# or run locally (Ollama/LM Studio). A card pointed at one of these is not an
+# "empty third-party card" just because it carries no bearer token — Codex never
+# reads a token for them. `openai` is deliberately absent: it needs the official
+# login, so a keyless card there is still a real problem.
+CODEX_KEYLESS_BUILTIN_IDS = {
+    "amazon-bedrock",
+    "amazon-bedrock-runtime",
+    "gcp",
+    "ollama",
+    "lmstudio",
+}
+
 CODEX_LEGACY_RESERVED_IDS = {"openai", "ollama", "lmstudio"}
 CODEX_RESERVED_BEDROCK_ID = "amazon-bedrock-runtime"
 # Codex 0.148/0.149 built-in provider ids (upstream
@@ -2607,9 +2772,15 @@ CODEX_RESERVED_BEDROCK_ID = "amazon-bedrock-runtime"
 # selector outside this set must have its own `[model_providers.<id>]` table,
 # otherwise the key has no provider-scoped slot: Codex 0.149 ignores top-level
 # tokens and falls back to the built-in openai route / auth.json.
+#
+# Codex 0.177.3 declares exactly these six; `gcp` is newer than 0.149 and
+# 0.148 also lacks `amazon-bedrock-runtime`. CC Switch 4.0.53 treats gcp like
+# bedrock ("Codex 内置供应商"), so leaving it out of this set made a legitimate
+# `model_provider = "gcp"` card report a missing-table error that does not exist.
 CODEX_RESERVED_BUILTIN_IDS = {
     "amazon-bedrock",
     "amazon-bedrock-runtime",
+    "gcp",
     "openai",
     "ollama",
     "lmstudio",
@@ -2619,10 +2790,26 @@ CODEX_RESERVED_BUILTIN_IDS = {
 # OAuth is deliberately excluded: the official login IS its credential.
 CODEX_PROXY_MANAGED_OAUTH_TYPES = {"xai_oauth", "github_copilot"}
 
+# Codex owns these MCP entries itself: they point at Codex's bundled or
+# version-pinned runtime paths and Codex rewrites them on upgrade or when the
+# feature is toggled (upstream `CODEX_UNMANAGED_MCP_SERVERS`, CC Switch 4.0.53).
+# CC Switch deliberately keeps whatever the live config says instead of
+# restoring them from the database snapshot, so a stale card copy must never be
+# reported as drift and the helper must never re-create one.
+CODEX_UNMANAGED_MCP_SERVERS = ("node_repl", "computer-use")
+
 MARKER_TAGS = ("instructions", "hooks", "mcp")
 
 
 def codex_config_path() -> Path:
+    """`~/.codex/config.toml`, following the CCS directory override first.
+
+    CC Switch 4.0.49+ `codexConfigDir` beats `CODEX_HOME`; ignoring it would make
+    every audit and repair read a stale file while CCS writes the new place.
+    """
+    override, _source = config_dir_override("codex")
+    if override:
+        return override / "config.toml"
     env = os.environ.get("CODEX_HOME")
     if env:
         return Path(env).expanduser() / "config.toml"
@@ -3153,7 +3340,11 @@ def codex_0149_issues(text, is_official=False, provider_type=None):
 
     if not provider_ids:
         has_key = _table_has_own_key(top) or "OPENAI_API_KEY" in top
-        if not has_key and (selector is None or selector in CODEX_RESERVED_BUILTIN_IDS):
+        if (
+            not has_key
+            and selector not in CODEX_KEYLESS_BUILTIN_IDS
+            and (selector is None or selector in CODEX_RESERVED_BUILTIN_IDS)
+        ):
             issues.append(
                 "empty third-party card: no [model_providers.*] table and no own key "
                 "(Codex 0.149 switch will refuse)"
@@ -4212,6 +4403,10 @@ def _mcp_definition_diffs(provider, panel, live_names, live_available=True):
     """
     lines = []
     for name in sorted(set(provider) | set(panel) | set(live_names)):
+        if name in CODEX_UNMANAGED_MCP_SERVERS:
+            # Codex-managed: it rewrites its own entry on upgrade, so neither a
+            # stale card copy nor a card/live difference means anything.
+            continue
         if name in provider and name not in panel:
             lines.append(f"{name}: in the provider card but not enabled in the panel")
             continue

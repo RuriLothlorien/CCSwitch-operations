@@ -334,10 +334,10 @@ DSH 目录解析顺序：`--dsh-home` → CCS 4.0.26+ `settings.json:dshConfigDi
 
 可直接从 `references/examples/dsh-provider.json` 复制模板；示例中不含真实凭据。
 
-### CC Switch 4.0.48 升级后复核
+### CC Switch 4.0.53 升级后复核
 
 ```bash
-python scripts/ccs_db.py doctor                                    # schema v31 + 19 应用 + 标志列 + skills 目录解析 + journal_mode + 模式/安全告警
+python scripts/ccs_db.py doctor                                    # schema v31 + 19 应用 + 标志列 + 配置目录覆盖 + skills 目录解析 + journal_mode + 模式/安全告警
 python scripts/ccs_db.py check --strict                            # 含结构、DSH 思考档位与不可读条目检查
 python scripts/ccs_db.py doctor --audit                            # 含 unreadable entries 明细
 python scripts/ccs_db.py repair --target config.toml --mode mcp-type    # dry-run：清 type/timeout/autoApprove
@@ -362,6 +362,16 @@ python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-ru
 - **Copilot CLI**：`providers.json` 只在进程环境没有 `COPILOT_PROVIDER_BASE_URL` 时才被读取；排查「自定义供应商不生效」先看环境变量，不要改数据库。
 - **WorkBuddy**：`models.json` 的 `ccSwitchProviderId` 之外条目属用户或 WorkBuddy 自己，只读；切账号前完全退出 WorkBuddy。
 - **隐私过滤器**：只在路由/聚合生效、占位符不可逆；不要用它处理需要按原文定位的配置编辑。
+
+4.0.49–4.0.53 重点：
+
+- **配置目录覆盖（4.0.49+）**：19 个应用都能在设置里指定 `*ConfigDir`（另有 `qoderCnConfigDir`、`workbuddyAiConfigDir`），它**优先于该应用自己的环境变量**；只展开开头 `~`，其余按字面路径。改了设置之后先跑 `doctor` 看 `config dir overrides:` 与各自的 `dir_source=`，别再按老环境变量推断路径。
+- **WorkBuddy 双版本（4.0.52+）**：`workbuddyEdition=global` → `~/.workbuddy-ai`，`cn` → `~/.workbuddy`；未设置时按界面语言（zh → cn）。两个版本目录不同，`doctor` 的 `workbuddy_home: … edition=…` 是三处里唯一可信的判定。
+- **Codex 自管 MCP（4.0.53+）**：`node_repl` 与 `computer-use` 由 Codex 按自己的版本化运行时路径写，CCS 与 `doctor --audit` 都跳过它们；不要手改、也不要用 `mcp-upsert` 重新造一遍（这正是 4.0.53 要修的 Windows 反复弹 UAC 的成因）。
+- **Codex 自建 `model_provider` id（4.0.53+）**：只有 CCS 自建卡写 `custom`，其它 id 原样保留、切走后那张表也留着；本技能的 `repair --mode codex-0149` 同样不改写非活跃表。
+- **`gcp` 内置供应商（4.0.53 / Codex 0.177）**：保留 id 恰好是 `amazon-bedrock`、`amazon-bedrock-runtime`、`gcp`、`openai`、`ollama`、`lmstudio`；`oss`/`ollama-chat` **不**保留。指向 Bedrock/GCP/Ollama/LM Studio 的卡即使没有 token 也不算「空第三方卡」。
+- **OpenCode v2（4.0.53）**：MCP 在 `mcp.servers`，`mcp.timeout` 是共享默认值；别把 `servers`、`timeout` 当成两个服务器导入。
+- **CodeBuddy CLI（4.0.53）**：只改了显示名，应用键 `codebuddy`、`~/.codebuddy`、`models.json` 全都没变。
 
 4.0.33–4.0.48 重点：
 

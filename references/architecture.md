@@ -1,6 +1,6 @@
 # CC Switch 架构速查
 
-## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.48 = schema v31；4.0.45–4.0.47 = v30；4.0.44 = v29；4.0.41–4.0.43 = v28；4.0.34–4.0.40 = v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
+## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.48–4.0.53 = schema v31；4.0.45–4.0.47 = v30；4.0.44 = v29；4.0.41–4.0.43 = v28；4.0.34–4.0.40 = v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
 
 > **4.0.40 起主库为 WAL 模式**（`journal_mode=wal`，另有 `cc-switch.db-wal` / `-shm`）。直接 `copy` 主库会丢掉还在 `-wal` 里的提交：实测字节拷贝读到 `user_version=27`、skills 24 列，而实际库是 v31、27 列。备份一律走 `snapshot` / 自动 repair 备份（内部 `sqlite3.Connection.backup()`，与 CCS 自己的 `rusqlite::backup::Backup` 一致）。
 
@@ -65,7 +65,7 @@
 - **Codex 会话压缩（4.0.7）**：开关直接改 `config.toml`，写入 `[features] local_thread_store_compression = true`；Codex 启动时把 7 天以上没动过的会话压成同名 `.jsonl.zst`（CCS 不另存该设置；直接读 `.jsonl` 的第三方工具可能读不到压缩会话）。
 - **恢复 `.db` 备份（3.20 行为变化）**：恢复后会按新库**重写所有受管应用的 live 配置（Pi 除外）**，而旧版只改数据库——恢复后仍需复核 MCP 三处一致。
 
-## 受管应用（CCS 4.0.48 共 19 个）与 Skills 目录
+## 受管应用（CCS 4.0.53 共 19 个）与 Skills 目录
 
 见 references/apps.md 的完整矩阵。
 
@@ -75,8 +75,9 @@
 - 各受管应用：`~/.<app>/skills/<name>`，形态由 `skillSyncMethod` 决定（`auto` 优先 symlink、失败或已有普通目录时回退 copy；`symlink` 恒为链接；`copy` 恒为复制）
 - `skills.content_hash` 按完整目录计算：相对路径排序，忽略隐藏文件、`__pycache__/` 与 `*.pyc`。仅运行 Skill 生成 Python 字节码不应造成“可更新”假阳性。
 - GitHub Copilot CLI：`<COPILOT_HOME>/skills/<name>`（`COPILOT_HOME` 或 `~/.copilot`）
-- Tencent WorkBuddy：`<WORKBUDDY_CONFIG_DIR>/skills/<name>`（`WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`）
-- CodeBuddy：`<CODEBUDDY_CONFIG_DIR>/skills/<name>`（`CODEBUDDY_CONFIG_DIR` 或 `~/.codebuddy`）
+- Tencent WorkBuddy：`<workbuddy-home>/skills/<name>`。数据目录按 **4.0.52 的版本模型**解析：`workbuddyAiConfigDir`/`workbuddyConfigDir` → `WORKBUDDY_CONFIG_DIR` → `~/.workbuddy-ai`（`workbuddyEdition=global`）或 `~/.workbuddy`（`cn`，也是未设置时的中文界面默认）。两个版本用的是**不同的数据目录**，解析错就读错文件。
+- CodeBuddy（4.0.53 起界面显示为 **CodeBuddy CLI**，应用键与目录不变）：`<codebuddy-home>/skills/<name>`。数据目录按 `codebuddyConfigDir` → `CODEBUDDY_CONFIG_DIR` → `~/.codebuddy`。
+- 任何应用的配置目录都可以被 4.0.49+ 的设置 `*ConfigDir` 覆盖，且**优先于该应用的环境变量**；`doctor` 的 `config dir overrides:` 行是核对真相的唯一入口。
 - ZCode：`<ZCODE_HOME>/skills/<name>`（设置里的目录 → `~/.zcode`，没有 `ZCODE_HOME` 环境变量）
 - Qoder CLI：`<data-dir>/skills/<name>`，data-dir 按版本取 `QODER_CONFIG_DIR`/`~/.qoder`（国际版）或 `QODERCN_CONFIG_DIR`/`~/.qoder-cn`（国内版）；版本来自设置 `qoderEdition`，未选过按界面语言（中文→国内版）。Qoder 还能用 `settings.json` 的 `skills.disabled` + `skillOverrides` 停用目录仍在的 skill，CCS 启用时会清掉该标记
 - MiniMax Code：`~/.minimax/skills/<name>`（数据目录按 `MINIMAX_DATA_DIR` → `MAVIS_DATA_DIR` → `~/.minimax` 解析；Pi 式归属检查，不动非 CCS 所有的同名 skill）
