@@ -1,43 +1,57 @@
-# v1.10.0 增量更新
+# v1.11.0 增量更新
 
-对齐 **CC Switch 4.0.49–4.0.53**：受管应用仍是 **19 个**，数据库 schema 仍是 **v31**（这五个版本都没有迁移），变的是**行为与路径解析**。本版把技能对齐到这些新契约，并修掉三处已经会误伤的问题。
+对齐 **CC Switch 4.0.54–4.0.59**：受管应用仍是 **19 个**，数据库 schema 仍是 **v31**（自 4.0.48 起就没有再迁移）。本版更新文档里已过时的旧结论，并把 Antigravity 技能目录的形态检查加进 `doctor`。
 
 ## 需要立刻知道的变更
 
-- **【P0】每个应用可以单独指定配置目录（4.0.49+）**：设置里的 `*ConfigDir`（19 个应用各一个，另有 `qoderCnConfigDir`、`workbuddyAiConfigDir`）**优先于该应用自己的环境变量**，且只展开开头 `~`。此前本技能只认环境变量，一旦你改了设置，它会一边读旧目录、一边被 CCS 写到新目录。现在所有路径解析都跟随设置，`doctor` 新增 `config dir overrides:` 一行列出全部已设置的目录。
-- **【P0】WorkBuddy 国际版与国内版合并为一个应用（4.0.52+）**：由 `workbuddyEdition` 决定 `~/.workbuddy-ai`（`global`）还是 `~/.workbuddy`（`cn`），未设置时按界面语言（中文 → 国内版）。**两个版本是两份独立数据**，解析错就读错文件。`doctor` 现在打印 `workbuddy_home: … edition=… source=… dir_source=…`。
-- **【P1】Codex 自管的 MCP 不再被当成漂移（4.0.53）**：`node_repl`、`computer-use` 由 Codex 按自己的版本化运行时路径重写，CCS 与 `doctor --audit` 都故意跳过它们，`mcp-upsert` 也明确拒绝接管。用数据库快照把它们“修”回去，正是 4.0.53 要修的 Windows 反复弹 UAC 的成因。
-- **【P1】`gcp` 是 Codex 内置供应商（4.0.53 / Codex 0.177）**：保留 id 恰好是 `amazon-bedrock`、`amazon-bedrock-runtime`、`gcp`、`openai`、`ollama`、`lmstudio`。此前 `model_provider = "gcp"` 的合法卡片会被误报「缺 `[model_providers.gcp]` 表」；同时 Bedrock/GCP/Ollama/LM Studio 这类**不靠 token 认证**的卡片，不再被误判成「空第三方卡」。
+- **【P0】Antigravity 的 skills 必须是真实目录副本（4.0.58+）**：`agy` 1.5.29+ 读链接前会先解析，并拒绝指向 `~/.gemini/config/skills` 之外的条目（报 `Matches hardcoded system protection boundary rule`），Windows 上还跳过 NTFS reparse point——表现为「列表看得到、打开失败」。CCS 现在无视 `skillSyncMethod`，对所有平台一律按 copy 同步 Antigravity，并在启动时把旧版自己建的链接（仅已启用到 agy 的 skill）换成真实目录副本。**不要再手工把 skill 软链进 `~/.gemini/config/skills`**；`doctor` 在该目录存在时会打印 `agy_skills:` 行，列出条目数、链接数与来源，并告警仍为链接的条目及其目标。目录按 `agyConfigDir`（末尾为 `antigravity-cli`/`antigravity`/`config` 时回退到上级）或 `~/.gemini` 解析为 `<agy 根>/config/skills`。
+- **【P0】DeepSeek 直连的 Codex 模型目录改用官方脚本 v1.7.0（4.0.58+）**：`base_url` 在 `deepseek.com` 且为原生 Responses 的卡，`deepseek-flash` 恢复为 `supports_search_tool: true` + `tool_mode: "code_mode_only"`（按需加载 MCP 工具恢复，新指令模板，上下文 1048576）；`deepseek-v4-pro` 仍为 `supports_search_tool: false`。文档里「DeepSeek 模板必须保持 false 来规避工具不可见」的旧结论只适用于 4.0.58 之前的 CCS 或非官方主机/中转。切走再切回即重建目录，**不要手改**生成的 `cc-switch-model-catalog.json`。
+- **【P1】Antigravity 第三方网关生效时自动补官方卡（4.0.54+）**：有第三方 agy 卡但没有可见官方卡时，CCS 自动补一张未绑定账号的官方卡「Antigravity」，切过去即清网关、回到 Google 登录。网关生效期间额度不查 Google：5 分钟内复用缓存结果，否则提示切回官方卡。
+- **【P1】`providers.meta.peakPricing`（4.0.59）**：DeepSeek 峰谷计价的开关，可选布尔，缺省按上游地址判断（V4 起 Flash/Pro，按请求开始时间分档）。这是 CCS 写入的字段，本技能只读不造；帮助脚本改写 `meta` 时整份 JSON 读→改单键→写回，`peakPricing`、`commonConfigEnabled`、`stackModels`、`usage_script` 及未知键都会保留（新增回归用例锁住）。
+- **【P1】v31 里还有「无版本号」的懒补列（4.0.58+）**：打开库时幂等补 `proxy_request_logs.reasoning_effort`、`proxy_request_logs.pricing_tier`、`session_log_sync.reasoning_effort_synced`，`user_version` 仍为 31——旧版 CCS 4.0.48–4.0.57 也不会拒绝。三张都是 CCS 自管用量表，本技能不读写；判断 schema 不能只看版本号。
 
 ## 其他
 
-- **Codex 保留你自己起的 `model_provider` id（4.0.53）**：只有 CCS 自建卡写 `custom`，其它 id 原样写入、切走后那张表也保留（Codex 0.168+ 用会话创建时的 provider 续接）。本技能的 `repair --mode codex-0149` 同样不改写非活跃表，新增回归用例锁住这个行为。
-- **OpenCode v2 的 MCP 在 `mcp.servers` 下（4.0.53）**：`servers` 与 `timeout` 不是服务器条目；`apps.md` / `SKILL.md` 已按两种写法说明。
-- **CodeBuddy 显示名改为 CodeBuddy CLI（4.0.53）**：应用键 `codebuddy`、`~/.codebuddy`、`models.json` 全部不变，不要去找新的 app_type。
-- **每个官方账号一张卡（4.0.53）**：id 形如 `copilot-official-acct-…`，账号只在授权中心增删；不要用写卡片的方式“造”一个账号。
-- 文档补齐 4.0.49–4.0.52 的相关行为：Codex 卡片可选思考字段名（4.0.49）、Antigravity 思考等级与路由 `/effort`（4.0.50）、Codex 每模型工具模式（4.0.51）、Windows 上 Antigravity 技能改为真实复制（4.0.52）。
+- **Codex 0.177 不再认 `model_supports_reasoning_summaries`（4.0.54+）**：此前 CCS 开终端时经 `-c` 传它，会让 Codex 以 `unknown configuration field` 退出；4.0.54 已停止传递。不要把这个键写进供应商卡或 live config。
+- **预设换新只影响新建卡**：Kimi For Coding 的 `k3`/`k3-256k` → `k3.1-pro`/`k3.1-pro-highspeed`（4.0.57），阶跃 Step Plan 的 `step-5-preview` → `step-5`（4.0.58 后 12-18 下线，4.0.59 预设更新）；**存量卡保留旧快照**，需要手动改模型 ID。
+- **4.0.54–4.0.59 的其余行为**已按主题写入 `SKILL.md`、`references/architecture.md`、`references/apps.md`、`references/migration.md` 与 `references/pitfalls.md`：Codex 登录过期改按令牌有效期、网页搜索自动关闭名单重核、Gemini Native 上游（Codex / Grok Build）、Claude Code 移除两个 Tool Search 开关、`ENABLE_TOOL_SEARCH=false` 聚合生效、中转 502/假 422 修复、含中文引号的合法 TOML 不再被改写等。
+- 版本基线与 README（中/英）同步到 **4.0.59**。
 
 ## 测试
 
-新增 6 个回归用例（合计 **128** 个，全部通过）：配置目录覆盖优先于环境变量且空值不遮蔽、19 个目录字段全部可解析、WorkBuddy 版本判定与目录选择、`gcp` 不再误报、Codex 自管 MCP 被跳过且拒绝接管、用户自建 `model_provider` id 不被改写。
+新增 3 个回归用例（合计 **131** 个，全部通过）：
 
-## 升级 / 安装
+1. `agy` 根目录/技能目录解析跟随 `agyConfigDir`（含 `~` 展开、子目录回退、空白值回退默认）；
+2. 该目录不存在时 `doctor` 不输出 `agy_skills:`；存在时打印条目数/链接数/来源，出现 symlink 或 Windows junction 时告警并列出目标，移除链接后恢复；
+3. `providers.meta` 未知键保留：`set_common_config_enabled` 与 `provider-set-key` 之后 `peakPricing`、`stackModels`、`usage_script` 等键原样保留。
 
-- 覆盖安装：解压后整体替换技能目录（`~/.cc-switch/skills/CCSwitch-operations`）即可，无需其它步骤。
-- 升级后建议先跑一次 `python scripts/ccs_db.py doctor`：若你曾在 CCS 设置里改过某个应用的配置目录，`config dir overrides:` 那行会明确列出，之后的判断都以它为准。
-- 可选依赖不变：`pip install pyyaml`（只有 DSH 思考档位审计需要）。
+## 升级 / 安装（Update / Install）
 
-## v1.10.0 Incremental (English)
+- 覆盖安装：解压 zip 后整体替换技能目录（`~/.cc-switch/skills/CCSwitch-operations`）即可，无需其它步骤；已有技能可通过 CC Switch 的更新或一键导入重新安装。
+- 升级后建议跑一次 `python scripts/ccs_db.py doctor`：用过 Antigravity 的话看 `agy_skills:` 行；若仍显示链接条目，启动一次 CCS 4.0.58+ 让它自动换成真实目录副本，或手动把链接替换成目录副本。
+- 可选依赖不变：`pip install pyyaml`（只有 DSH 思考档位审计需要）；Python 3.11+ 推荐。
 
-Aligned with **CC Switch 4.0.49–4.0.53**: still **19** managed apps and still database schema **v31** (none of these five releases migrates the database) — what changed is behaviour and path resolution. This release follows those contracts and fixes three places that could already mislead you.
+## v1.11.0 Incremental (English)
 
-- **【P0】Per-app config directories (4.0.49+)**: each app's `*ConfigDir` setting (one per app, plus `qoderCnConfigDir` and `workbuddyAiConfigDir`) **wins over that app's own environment variable**, and only a leading `~` expands. The helper used to honour only the environment variable, so once you changed the setting it read the old directory while CCS wrote the new one. Every path helper now follows the setting, and `doctor` gained a `config dir overrides:` line listing each one that is set.
-- **【P0】WorkBuddy editions merged (4.0.52+)**: `workbuddyEdition` picks `~/.workbuddy-ai` (`global`) or `~/.workbuddy` (`cn`), falling back to the UI language where a zh UI means the cn edition. **The two editions are separate data**, so a wrong guess reads the wrong files. `doctor` now prints `workbuddy_home: … edition=… source=… dir_source=…`.
-- **【P1】Codex-managed MCP entries are no longer reported as drift (4.0.53)**: `node_repl` and `computer-use` are rewritten by Codex from its own versioned runtime paths, so CCS and `doctor --audit` deliberately skip them and `mcp-upsert` refuses to manage them. "Repairing" them from a database snapshot is exactly what produced the repeated Windows UAC prompts 4.0.53 set out to fix.
-- **【P1】`gcp` is a Codex built-in (4.0.53 / Codex 0.177)**: the reserved ids are exactly `amazon-bedrock`, `amazon-bedrock-runtime`, `gcp`, `openai`, `ollama`, `lmstudio`. A legitimate `model_provider = "gcp"` card used to be reported as a missing table; cards that authenticate without a token (Bedrock, GCP, Ollama, LM Studio) are also no longer mistaken for "empty third-party cards".
-- **Codex keeps a user-chosen `model_provider` id (4.0.53)**: only CCS-created cards write `custom`; other ids are written as-is and their table survives a switch-away (Codex 0.168+ resumes a session with the provider it was created with). `repair --mode codex-0149` leaves a non-active table alone too, now covered by a regression test.
-- **OpenCode v2 keeps MCP under `mcp.servers` (4.0.53)**: `servers` and `timeout` are not servers; `apps.md` and `SKILL.md` describe both layouts.
-- **CodeBuddy is displayed as CodeBuddy CLI (4.0.53)**: the app key `codebuddy`, `~/.codebuddy` and `models.json` are unchanged — there is no new app type.
-- **One card per official account (4.0.53)**: ids look like `copilot-official-acct-…`, and accounts are added or removed only in the authorization center; never fabricate one by writing a card row.
+Aligned with **CC Switch 4.0.54–4.0.59**: still **19** managed apps and still database schema **v31** (unchanged since 4.0.48). This release corrects outdated guidance and adds an Antigravity skills-directory form check to `doctor`.
 
-New regression tests: **128** total, all passing (six new cases covering the directory override, all 19 directory fields, the WorkBuddy edition, `gcp`, Codex-managed MCP entries, and the preserved user-chosen provider id). Installation is unchanged: unzip over the skill directory, optionally `pip install pyyaml`, and run `doctor` once after upgrading — if you ever set a custom config directory in CCS, the `config dir overrides:` line is now the authoritative answer.
+- **【P0】Antigravity skills must be real directory copies (4.0.58+)**: `agy` 1.5.29+ resolves a link first and refuses any entry pointing outside `~/.gemini/config/skills` ("Matches hardcoded system protection boundary rule"); on Windows it skips NTFS reparse points as well, so the skill lists but cannot be opened. CC Switch now ignores `skillSyncMethod` and always copies Antigravity skills on every platform, and at startup replaces links it once created (only skills enabled for agy) with real directory copies. Do not hand-link a skill into the agy skills directory. When that directory exists, `doctor` prints `agy_skills:` with the entry count, link count and source, and warns about every entry that is still link-like (listing its target). The directory is `<agy root>/config/skills`, where the root is `agyConfigDir` (a trailing `antigravity-cli` / `antigravity` / `config` steps back to its parent) or `~/.gemini`.
+- **【P0】DeepSeek direct Codex catalogs follow the official script v1.7.0 (4.0.58+)**: for a native Responses card whose base URL is on `deepseek.com`, `deepseek-flash` regains `supports_search_tool: true` + `tool_mode: "code_mode_only"` (on-demand MCP tool loading restored, new instruction template, 1,048,576 context) while `deepseek-v4-pro` keeps `supports_search_tool: false`. The older advice "keep DeepSeek's catalog at false so tools are not hidden" now applies only to pre-4.0.58 CCS or non-official hosts/relays. Switch away and back to rebuild the catalog; never hand-edit the generated `cc-switch-model-catalog.json`.
+- **【P1】Antigravity official card is auto-added (4.0.54+)**: when a third-party agy card is active and no official card is visible, CCS creates an unbound official card "Antigravity"; switching to it clears the gateway and returns to Google login. While the gateway is active, quota is not queried from Google: the last result is reused for 5 minutes, otherwise CCS tells you to switch back to the official card.
+- **【P1】`providers.meta.peakPricing` (4.0.59)**: the DeepSeek peak/off-peak pricing toggle, an optional boolean; absent means decide by upstream address (V4-and-later Flash/Pro, priced by request start time). It is CCS-written and this skill only reads it. When the helper updates `meta` it reads the whole JSON, sets its own key and writes it back, so `peakPricing`, `commonConfigEnabled`, `stackModels`, `usage_script` and unknown keys survive — now covered by a regression test.
+- **【P1】v31 also contains "versionless" lazily added columns (4.0.58+)**: opening the database idempotently adds `proxy_request_logs.reasoning_effort`, `proxy_request_logs.pricing_tier` and `session_log_sync.reasoning_effort_synced` while `user_version` stays 31, so older CCS 4.0.48–4.0.57 still opens it. All three are CCS-internal usage tables this helper never writes; never judge the schema version by `user_version` alone.
+
+### Other
+
+- **Codex 0.177 no longer accepts `model_supports_reasoning_summaries` (4.0.54+)**: CCS used to pass it via `-c` when opening a terminal, making Codex exit with `unknown configuration field`; 4.0.54 stopped passing it. Do not add it to a provider card or live config.
+- **Preset changes only affect new cards**: Kimi For Coding `k3`/`k3-256k` → `k3.1-pro`/`k3.1-pro-highspeed` (4.0.57), Step Plan `step-5-preview` → `step-5` (retired 12-18, preset updated in 4.0.59). Existing cards keep their snapshot — edit the model ID by hand.
+- Remaining 4.0.54–4.0.59 behaviour is documented by topic in `SKILL.md`, `references/architecture.md`, `references/apps.md`, `references/migration.md` and `references/pitfalls.md`: Codex login expiry by token lifetime, the web-search-disable list re-check, Gemini Native upstreams for Codex / Grok Build, Claude Code's two Tool Search toggles removed, `ENABLE_TOOL_SEARCH=false` honoured in aggregation, 502 instead of a fake 422, valid TOML with Chinese curly quotes preserved, and more.
+- Version baseline and both READMEs now state **4.0.59**.
+
+### Tests
+
+Three new regression cases (**131** total, all passing): `agy` root/skills directory resolution through `agyConfigDir` (`~` expansion, sub-directory step-back, blank fallback); `doctor` prints no `agy_skills:` line when the directory is absent, prints counts and source when present, warns on a symlink or Windows junction with its target, and clears the warning once removed; `providers.meta` unknown keys (`peakPricing`, `stackModels`, `usage_script`, ...) survive `set_common_config_enabled` and `provider-set-key`.
+
+### Update / Install
+
+Unzip the release asset and replace the skill directory (`~/.cc-switch/skills/CCSwitch-operations`); no other step is needed. Existing installs can also update via CC Switch or re-import. After upgrading, run `python scripts/ccs_db.py doctor` once — if you use Antigravity and `agy_skills:` still reports linked entries, start CCS 4.0.58+ once so it turns them into real directory copies (or replace the links with folder copies yourself). Optional dependency unchanged: `pip install pyyaml` (only the DSH reasoning-effort audit needs it); Python 3.11+ recommended.

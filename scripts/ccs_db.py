@@ -28,7 +28,9 @@ Subcommands:
                   type/timeout/autoApprove and the Codex 0.167-obsolete
                   disable_response_storage key are reported)
   doctor          print resolved paths, schema, per-app provider status,
-                  Codex session grouping/auth settings and effective quota guard
+                  Antigravity skills directory form when it exists (`agy_skills:`
+                  plus linked entries), Codex session grouping/auth settings and
+                  effective quota guard
   doctor --audit  read-only three-way consistency audit
   doctor --compare-backup <db>  diff current DB against a backup
   snapshot        save a point-in-time snapshot (DB + config.toml + settings + live-state)
@@ -1124,6 +1126,71 @@ def qoder_home(edition, cc_home=None):
 
 def qoder_settings_path(edition, cc_home=None):
     return qoder_home(edition, cc_home)[0] / "settings.json"
+
+
+AGY_ROOT_SUBDIR_NAMES = ("antigravity-cli", "antigravity", "config")
+
+
+def agy_root_home(cc_home=None):
+    """Antigravity root dir (`~/.gemini`) as CC Switch 4.0.49+ resolves it.
+
+    Upstream `agy_config::override_root_dir` reads `settings.json:agyConfigDir`
+    (only a leading `~` expands, an empty value means unset) and, when the
+    value points at a distribution sub-directory (`antigravity-cli`,
+    `antigravity` or `config`), steps back to its parent
+    (`agy_root_from_override`). No environment variable is consulted.
+    Return `(root, source)`.
+    """
+    override, source = config_dir_override("agy", cc_home)
+    if override:
+        if override.name in AGY_ROOT_SUBDIR_NAMES and override.parent.name:
+            override = override.parent
+        return override, source
+    return Path.home() / ".gemini", "default"
+
+
+def agy_skills_dir(cc_home=None):
+    """Antigravity skills dir (`<agy root>/config/skills`).
+
+    CC Switch 4.0.58+ always syncs skills there as real directory copies:
+    agy 1.5.29+ resolves a link and refuses one pointing outside that
+    directory, and on Windows an NTFS reparse point is skipped.
+    """
+    root, source = agy_root_home(cc_home)
+    return root / "config" / "skills", source
+
+
+def is_link_like(path):
+    """True for a symlink, and on Windows for any junction / reparse point."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def agy_skills_snapshot(skills_dir):
+    """Immediate entries of an agy skills dir: `(count, [(name, target), ...])`.
+
+    `links` lists link-like entries that agy 1.5.29+ cannot read in place.
+    """
+    try:
+        entries = sorted(Path(skills_dir).iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return 0, []
+    links = []
+    for entry in entries:
+        if not is_link_like(entry):
+            continue
+        try:
+            target = os.readlink(entry)
+        except OSError:
+            target = "?"
+        links.append((entry.name, target))
+    return len(entries), links
 
 
 def workbuddy_system_shared_data_dir():
@@ -2559,6 +2626,27 @@ def cmd_doctor(args):
         f"qoder_home: {q_dir}  edition={q_edition}  source={q_source}  "
         f"dir_source={q_dir_source}  settings_exists={(q_dir / 'settings.json').exists()}"
     )
+
+    agy_skills, agy_skills_source = agy_skills_dir(cc_home)
+    if agy_skills.is_dir():
+        agy_entries, agy_links = agy_skills_snapshot(agy_skills)
+        print(
+            f"agy_skills: {agy_skills}  exists=True  entries={agy_entries}  "
+            f"links={len(agy_links)}  source={agy_skills_source}"
+        )
+        if agy_links:
+            preview = ", ".join(f"{name} -> {target}" for name, target in agy_links[:5])
+            more = f" (+{len(agy_links) - 5} more)" if len(agy_links) > 5 else ""
+            print(
+                "[warn] agy skills directory holds link entries: "
+                f"{preview}{more}. agy 1.5.29+ resolves a link and refuses one that "
+                "points outside that directory (Matches hardcoded system protection "
+                "boundary rule); on Windows an NTFS reparse point is skipped, so the "
+                "skill lists but cannot be opened. CC Switch 4.0.58+ always copies "
+                "Antigravity skills and turns links it created back into real "
+                "directories at startup: start CC Switch once, or replace each link "
+                "with a folder copy."
+            )
 
     overrides = []
     for app_type, field in DIRECTORY_FIELDS.items():

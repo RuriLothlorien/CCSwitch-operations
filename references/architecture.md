@@ -1,8 +1,10 @@
 # CC Switch 架构速查
 
-## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.48–4.0.53 = schema v31；4.0.45–4.0.47 = v30；4.0.44 = v29；4.0.41–4.0.43 = v28；4.0.34–4.0.40 = v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
+## 数据库 `<cc-home>/cc-switch.db`（CCS 4.0.48–4.0.59 = schema v31；4.0.45–4.0.47 = v30；4.0.44 = v29；4.0.41–4.0.43 = v28；4.0.34–4.0.40 = v27；4.0.31–4.0.33 = v26；4.0.29–4.0.30 = v25；4.0.22–4.0.28 = v24；4.0.20–4.0.21 = v23；4.0.19 = v22；4.0.18 = v21；4.0.16–4.0.17 = v20；CCS 3.20.4 = v19；3.20.1–3.20.3 = v18；3.20.0 = v17）
 
 > **4.0.40 起主库为 WAL 模式**（`journal_mode=wal`，另有 `cc-switch.db-wal` / `-shm`）。直接 `copy` 主库会丢掉还在 `-wal` 里的提交：实测字节拷贝读到 `user_version=27`、skills 24 列，而实际库是 v31、27 列。备份一律走 `snapshot` / 自动 repair 备份（内部 `sqlite3.Connection.backup()`，与 CCS 自己的 `rusqlite::backup::Backup` 一致）。
+>
+> **4.0.58 起 v31 还含“无版本号”的懒补列**：每次打开库幂等补 `proxy_request_logs.reasoning_effort`、`proxy_request_logs.pricing_tier`、`session_log_sync.reasoning_effort_synced`，`user_version` 仍为 31（4.0.48–4.0.57 也不会拒绝）。三张都是 CCS 自管用量表，本技能不读写；判断 schema 不能只看版本号。实测本地库已有这三列。
 
 `cc-home` 解析顺序：`CC_SWITCH_HOME` 环境变量 → `~/.cc-switch`。
 
@@ -16,14 +18,16 @@
 | mcp_servers | MCP 面板 | id(slug), name, server_config(JSON), description, tags, enabled_codex/claude/gemini/opencode/hermes/grokbuild/mcode/pi/agy/kimi/omp/dsh/copilot/workbuddy/codebuddy/zcode/qoder（v31 `enabled_qoder`、v23 `enabled_omp`、v24 `enabled_dsh`、v25 `enabled_copilot`、v26 `enabled_workbuddy`、v28 `enabled_codebuddy`、v29 `enabled_zcode`、v31 `enabled_qoder`）。只放用户自建/CCS 管理的服务器 |
 | settings | 通用配置 | key(common_config_codex/common_config_claude/claude_desktop_gateway_token/official_providers_seeded/...), value |
 
+> `providers.meta` 是 CCS 写入的 camelCase JSON（`commonConfigEnabled`、`stackModels`、`provider_type`、`usage_script`、`billingMultiplier`、`peakPricing` 等）。4.0.59 新增可选布尔 `peakPricing`（DeepSeek 峰谷计价开关；缺省=按上游地址判断；V4 起 Flash/Pro 按请求开始时间分档；CCS 写入，本技能只读不造）。任何改写 meta 的代码都必须整份 JSON 读→改单键→写回，保留未知键。
+
 ### CCS 自管表（不要手改）
 
-`model_pricing`、`profiles`、`provider_endpoints`、`provider_health`、`proxy_config`、`proxy_live_backup`、`proxy_request_logs`、`session_log_sync`（v18 字节游标/尾部指纹；v24 `parser_state`）、`session_usage_dedup`（v17）、`skill_repos`（v27 新增 `host`，默认 `github.com`，可为 `gitlab.com`/`codeberg.org`/自建 Gitea/Forgejo；只支持公开或非公开 https 仓库，且同一个 `owner/name` 只能落在一个站点）、`stream_check_logs`、`usage_daily_rollups` —— 用量、代理、故障转移、Profile、repo skill 安装都在这里，改坏会被 CCS 回写或导致面板异常。非公开仓库的访问令牌存在系统凭据管理器里（不写库、不随云同步），不要尝试从数据库读取或搬运。
+`model_pricing`、`profiles`、`provider_endpoints`、`provider_health`、`proxy_config`、`proxy_live_backup`、`proxy_request_logs`（4.0.58 `reasoning_effort`/`pricing_tier`）、`session_log_sync`（v18 字节游标/尾部指纹；v24 `parser_state`；4.0.58 `reasoning_effort_synced`）、`session_usage_dedup`（v17）、`skill_repos`（v27 新增 `host`，默认 `github.com`，可为 `gitlab.com`/`codeberg.org`/自建 Gitea/Forgejo；只支持公开或非公开 https 仓库，且同一个 `owner/name` 只能落在一个站点）、`stream_check_logs`、`usage_daily_rollups` —— 用量、代理、故障转移、Profile、repo skill 安装都在这里，改坏会被 CCS 回写或导致面板异常。非公开仓库的访问令牌存在系统凭据管理器里（不写库、不随云同步），不要尝试从数据库读取或搬运。
 
 ## settings.json（`<cc-home>/settings.json`）
 
 - `currentProviderCodex` / `currentProviderClaude` / `currentProviderClaudeDesktop`（启用 Gemini 后还有 `currentProviderGemini`）——`ccs_db.py` 从这里 + `providers.is_current` 动态解析供应商 ID。
-- `skillSyncMethod`: `auto`（默认，优先 symlink、失败回退 copy）/ `symlink` / `copy`；`skillStorageLocation`: `cc_switch`（默认，源在 `<cc-home>/skills`）/ `unified`。
+- `skillSyncMethod`: `auto`（默认，优先 symlink、失败回退 copy）/ `symlink` / `copy`；`skillStorageLocation`: `cc_switch`（默认，源在 `<cc-home>/skills`）/ `unified`。**4.0.58 起 `skillSyncMethod` 对 Antigravity 不再生效**：agy skills 恒按真实目录复制（见下文 Skills 目录与 Antigravity 条目）。
 - 其他：`visibleApps`、`enableLocalProxy`、`enableFailoverToggle`、`preserveCodexOfficialAuthOnSwitch`、`codexQuotaProtection`、`codexProxyWithoutOfficialLogin`、`unifyCodexSessionHistory`、`unifyCodexMigrateExisting`、`codexStackClassicTools`、`enableClaudePluginIntegration`、`preferredTerminal` 等。4.0.15 会在读取到截断/BOM/尾部损坏时先备份 `settings.json.broken-<time>.bak`，再尽力保留可解析字段；`doctor` 对无法解析的文件给出告警。
 - `codexQuotaProtection` 在 4.0.28 改为默认开启一次：若 `localMigrations.codexQuotaProtectionDefaultOnV1` 不存在，运行时使用 `enabled=true`，即使旧 `settings.json` 仍写着 false；下一次保存才把迁移标记和值写入磁盘。`doctor` 显示运行时有效值。
 - `dshConfigDir`：DeepSeek Harness 主目录覆盖（4.0.26+，也可填 WSL/UNC 路径）。解析顺序是 CCS 设置 → `DSH_HOME` → `~/.dsh`；本技能的 `--dsh-home` 是对全部三者的显式覆盖。
@@ -36,12 +40,12 @@
 - **Codex config.toml** ← CCS 从当前 codex provider 的 `settings_config.config` 文本生成。直接改 config.toml 后，必须同步改 provider 的 config 文本，否则 CCS 下次切换供应商会回写覆盖。
 - **Claude Code settings.json** ← claude provider 的 `settings_config.env`；共享设置直接保存在 live `settings.json`，4.0 已不再从 `common_config_claude` 合并。
 - **Kimi Code**：数据目录是 `KIMI_CODE_HOME` 或 `~/.kimi-code`；供应商和模型都在 `config.toml`，DB 卡片保存结构化 `{provider, models}`。MCP → `mcp.json`，Skills → `skills/`，Prompt → `AGENTS.md`。供应商为累加模式，不走本地代理或聚合。
-- **Antigravity CLI**：共享定制目录是 `~/.gemini/config`（MCP `mcp_config.json`、Skills `skills/`、Prompt `AGENTS.md`）。供应商卡不改用户直接运行的 agy；第三方 Key/URL 只经 CCS 启动的终端环境传入，该终端使用 `~/.cc-switch/agy/<provider>/` 独立 gemini 目录并软链接共享 config。
+- **Antigravity CLI**：共享定制目录是 `~/.gemini/config`（MCP `mcp_config.json`、Skills `skills/`、Prompt `AGENTS.md`）。4.0.45 起供应商是**切换式**的：第三方卡的 `gateway` 直接写进 `~/.gemini/config/config.json`（企业网关 url/apiKey/wireProtocol/customHeaders/modelOptions/enabled + 该卡 `models` + 可选 `caCertPath`），`agy` CLI 与 Antigravity 桌面版都读它；官卡清网关回 agy 自己的 Google 登录（两者互斥）；桌面版只在启动时读，切换后要重启。非当前 Key 卡的「打开终端」：先清掉导出的 `AGY_LLM_GATEWAY_*` 再带独立的 `--gemini_dir` 启动，其中只有 `config/config.json` 是真文件，其余链回共享 config。4.0.54 起：第三方网关生效且没有可见官方卡时 CCS 自动补一张未绑定账号的「Antigravity」官方卡；网关生效期间额度不查 Google（5 分钟内复用上次结果，否则提示切回官方卡）。agy 根目录 = 设置 `agyConfigDir`（末尾为 `antigravity-cli`/`antigravity`/`config` 时回退到其上级）或 `~/.gemini`。
 - **Oh My Pi**：agent 目录默认 `~/.omp/agent`，命名 profile 为 `~/.omp/profiles/<name>/agent`；CCS 读写 `models.yml`/`models.yaml`、`mcp.json`、Skills、`AGENTS.md`。YAML 可含 anchors/tags/flow 写法时必须由原生编辑器处理，不能做通用 provider 文本替换。
 - **DeepSeek Harness**：数据根按 `settings.json:dshConfigDir` → `DSH_HOME` → `~/.dsh` 解析；供应商/MCP 写入 web、desktop 和已存在的 headless/acp profile 的 `cordis.patch.yml`，API Key 引用指向 `.credentials.yaml`。模型输入只允许 `text`/`image`，其他值会被过滤，避免整张供应商卡失效。已存在的 headless profile 在凭据存放于 `.credentials.yaml` 时会补 `credentials: disabled:false` 条目；用户显式配置优先。`dsh-provider-*` 以事务方式同步 DB、所有 profile 和凭据；home 级 `llm-pi-ai` 覆盖会阻止写入。
 - **Claude Desktop 3P**：`<local-app-data>\Claude-3p\claude_desktop_config.json`（MCP/偏好）+ `configLibrary\...157210.json`（网关/模型/toolSearchEnabled）。CCS 4.0.13 起自动维护直连/路由/聚合所需的配置，但 Claude Desktop 仍不在 CCS 的 MCP 同步矩阵中；3P Skills 继续按 manifest 手动同步。
 - **Claude Desktop 1P**：`<roaming-app-data>\Claude\claude_desktop_config.json`。
-- **模型目录**：`~/.codex/cc-switch-model-catalog.json`（CCS 从供应商模板生成；DeepSeek 模板需保持 `supports_search_tool:false` 以规避工具不可见问题）。3.20 的目录支持逐模型思考档位；`model_catalog_json` 指针只在缺失或已是 CCS 自有文件名时才被认领。
+- **模型目录**：`~/.codex/cc-switch-model-catalog.json`（CCS 从供应商模板生成，切换时重建）。3.20 的目录支持逐模型思考档位；`model_catalog_json` 指针只在缺失或已是 CCS 自有文件名时才被认领。**DeepSeek 直连（4.0.58 起）**：`base_url` 在 `deepseek.com` 且上游格式为原生 Responses 的卡，CCS 改用内置的 DeepSeek 官方 Codex 配置脚本 v1.7.0 目录——`deepseek-flash` 为 `supports_search_tool: true` + `tool_mode: "code_mode_only"`（按需加载 MCP 工具恢复）、新指令模板、上下文 1048576；`deepseek-v4-pro` 仍 `supports_search_tool: false`。旧结论「DeepSeek 模板需保持 `supports_search_tool:false`」只适用于 4.0.58 之前的 CCS，或非 `deepseek.com` 的主机/中转（它们仍套经典模板，工具仍被延迟隐藏）。目录由 CCS 生成，不要手改；切走再切回即重建。
 - **Codex 3.20.1+ config-only 切换**：第三方密钥写进 `[model_providers.*]` 表的 `experimental_bearer_token`（属正常形态），`auth.json` 仅存官方 ChatGPT 登录；“非接管切换时保留官方登录”关闭时切换第三方会删除 `auth.json`（3.20.2 只修了接管路径，3.20.3 直切行为不变）。
 - **Codex 缺 `model_provider` 的接管路由（3.20.3）**：接管把缺失的选择器视为内置 `openai`，先把代理地址写进顶层 `openai_base_url`，再由 `prepare` 的规范化步骤改写为 `[model_providers.cc-switch(-N)]`：`model_provider` 指向该表，表内为 `name` + `base_url` + `wire_api = "responses"` + `PROXY_MANAGED` bearer；用户已占用的 `cc-switch` 表名不会被覆盖（顺延 `cc-switch-2`…）。直切仍按 provider 卡的 `settings_config.config` 原样落盘。
 - **统一 Codex 会话历史注入**：开启 `unifyCodexSessionHistory` 时，官方卡的 live 配置会注入 `[model_providers.custom]`（`name="OpenAI"`、`requires_openai_auth=true`、`supports_websockets=true`、`wire_api="responses"`）；只有形态完全匹配时才会被剥离，第三方/用户自定义的同名 `custom` 表原样保留。
@@ -65,14 +69,14 @@
 - **Codex 会话压缩（4.0.7）**：开关直接改 `config.toml`，写入 `[features] local_thread_store_compression = true`；Codex 启动时把 7 天以上没动过的会话压成同名 `.jsonl.zst`（CCS 不另存该设置；直接读 `.jsonl` 的第三方工具可能读不到压缩会话）。
 - **恢复 `.db` 备份（3.20 行为变化）**：恢复后会按新库**重写所有受管应用的 live 配置（Pi 除外）**，而旧版只改数据库——恢复后仍需复核 MCP 三处一致。
 
-## 受管应用（CCS 4.0.53 共 19 个）与 Skills 目录
+## 受管应用（CCS 4.0.59 共 19 个）与 Skills 目录
 
 见 references/apps.md 的完整矩阵。
 
 ## Skills 目录
 
 - 源：`<cc-home>/skills/<name>`（`skillStorageLocation=cc_switch`，默认）或 `~/.agents/skills/<name>`（`skillStorageLocation=unified`）。**以 `settings.json` 为准**：`doctor` 会打印 `skills_dir: … source=settings.json:<值>`，`skill-upsert` 也从同一处读源目录；不要假定一律在 `<cc-home>/skills`。
-- 各受管应用：`~/.<app>/skills/<name>`，形态由 `skillSyncMethod` 决定（`auto` 优先 symlink、失败或已有普通目录时回退 copy；`symlink` 恒为链接；`copy` 恒为复制）
+- 各受管应用：`~/.<app>/skills/<name>`，形态由 `skillSyncMethod` 决定（`auto` 优先 symlink、失败或已有普通目录时回退 copy；`symlink` 恒为链接；`copy` 恒为复制）。**例外（4.0.58+）：Antigravity 恒为真实目录副本**——`agy` 1.5.29+ 读链接前先解析并拒绝指向 `~/.gemini/config/skills` 之外的条目（`Matches hardcoded system protection boundary rule`），Windows 上还跳过 NTFS reparse point，表现为「列表看得到、打开失败」；CCS 对 agy 无视 `skillSyncMethod` 一律 copy，并在启动时把旧版自己建的链接（仅已启用到 agy 的 skill）换成副本，用户自建外链跳过。agy skills 目录按 `<agy root>/config/skills` 解析（`agyConfigDir` 覆盖根 `~/.gemini`）；该目录存在时 `doctor` 打印 `agy_skills:` 行并列出仍为链接的条目。
 - `skills.content_hash` 按完整目录计算：相对路径排序，忽略隐藏文件、`__pycache__/` 与 `*.pyc`。仅运行 Skill 生成 Python 字节码不应造成“可更新”假阳性。
 - GitHub Copilot CLI：`<COPILOT_HOME>/skills/<name>`（`COPILOT_HOME` 或 `~/.copilot`）
 - Tencent WorkBuddy：`<workbuddy-home>/skills/<name>`。数据目录按 **4.0.52 的版本模型**解析：`workbuddyAiConfigDir`/`workbuddyConfigDir` → `WORKBUDDY_CONFIG_DIR` → `~/.workbuddy-ai`（`workbuddyEdition=global`）或 `~/.workbuddy`（`cn`，也是未设置时的中文界面默认）。两个版本用的是**不同的数据目录**，解析错就读错文件。

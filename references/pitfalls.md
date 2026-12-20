@@ -8,7 +8,7 @@
 | 开了隐私过滤器后文件编辑对不上原文 | 路由/聚合在转发前把邮箱、Key、IP 等替换成占位符，且替换不可逆；工具结果默认不过滤但可被开启 | 不要把隐私过滤器用于需要按原文匹配的编辑；需要原样内容时关掉过滤或走直连 |
 | CCS 面板中文显示 `???` | PowerShell 5.1 管道把中文按 GBK 传给 `python -` | 用 `scripts/ccs_db.py`（内联 argv 或 `--*-file`），禁止管道传中文 |
 | `.ps1` 中文乱码 / 解析报错 | 无 BOM UTF-8 被 PS 5.1 按 GBK 解码 | 存为 UTF-8 with BOM |
-| Codex 里 MCP 工具全部不可见 | 模型目录 `supports_search_tool:true` + `tool_mode:null`（DeepSeek 的 Responses API 不提供 `tool_search`，Codex 因此把 MCP 工具全部延迟隐藏） | 改目录为 `supports_search_tool:false`；DeepSeek 内置预设自 3.20.2 起已声明 false，存量卡**切走再切回**刷新 catalog 即恢复 |
+| Codex 里 MCP 工具全部不可见 | 模型目录 `supports_search_tool:true` 但上游不提供 `tool_search`（旧版 DeepSeek Responses 如此），Codex 把 MCP 工具全部延迟隐藏 | **4.0.58+**：`deepseek.com` 原生 Responses 卡改用官方脚本 v1.7.0 目录（`deepseek-flash` 恢复 `supports_search_tool:true` + `tool_mode:"code_mode_only"`，`deepseek-v4-pro` 仍 false），**切走再切回**重建 catalog 即可，不要手改回 false。4.0.58 之前或非官方主机/中转仍按旧法：目录改 `supports_search_tool:false` |
 | Codex 远程 MCP 带静态头不生效 | 配置键写成了 `headers` | Codex 用 `http_headers`（Claude Desktop JSON 才用 `headers`） |
 | DashScope 等远程 MCP 原生连接 403 | 网关拦截特定客户端（TLS/UA 指纹） | 走 `npx -y mcp-remote <url>` 桥接 |
 | Codex 无法连 SSE 端点 | Codex 不支持 SSE 传输 | `npx -y mcp-remote <url> --transport sse-only` 桥接 |
@@ -116,5 +116,9 @@
 | Codex 报 `modelProviderNotConfigured`，旧会话打不开 | Codex 0.168+ 用会话创建时记录的 `model_provider` 续接；CCS 4.0.53 之前会把所有第三方卡改成 `custom` 并删掉用户自己那张表 | 用 4.0.53+：只有 CCS 自建卡写 `custom`，其它 id 原样保留；本技能的 `repair --mode codex-0149` 也不改写非活跃表 |
 | 合法卡片被报「`model_provider = "gcp"` 缺表」 | Codex 0.177 把 `gcp` 与 Bedrock 一起当作内置供应商（保留 id 恰好六个）；v1.9.0 及更早的技能只认 0.148/0.149 的名单 | 升到 v1.10.0+；`gcp` 卡不需要也**不应该**建 `[model_providers.gcp]` 表 |
 | OpenCode 的 MCP 列表里多出 `servers`、`timeout` 两条 | OpenCode v2 把 MCP 放在 `mcp.servers` 下、`mcp.timeout` 是共享默认值；把 `mcp` 当扁平映射读就会把它们当成两个服务器 | 4.0.53 起 CCS 两种写法都读、按文件既有写法写；手改时别往 `mcp` 顶层塞服务器 |
+| Antigravity 里列表能看到 skill，打开却报 `Matches hardcoded system protection boundary rule` | `~/.gemini/config/skills/<name>` 是符号链接/Junction，指向外部（如 `<cc-home>/skills`）；agy 1.5.29+ 解析后拒绝边界外链接，Windows 还跳过 NTFS reparse point | 升级 CCS 到 4.0.58+ 并启动一次（自动把 CCS 建的链接换成真实目录副本）；手工处理就删掉链接、复制真实目录。`doctor` 的 `agy_skills:` 行会列出仍为链接的条目 |
+| Antigravity 第三方卡生效时额度刷新不查 Google、只显示上次结果 | 4.0.54 起网关卡生效时 agy 不登录 Google，CCS 不再查询官方额度：5 分钟内复用缓存，否则提示切回官方卡 | 切回官方卡「Antigravity」（没有可见官方卡时 CCS 会自动补一张）再刷新额度；网关与 Google 登录互斥 |
+| Codex 开终端报 `unknown configuration field: model_supports_reasoning_summaries` | 4.0.54 之前 CCS 开终端时经 `-c` 传 `model_supports_reasoning_summaries`，而 Codex 0.177 不再认这个覆盖键 | 升级 CCS 到 4.0.54+；不要往供应商卡或 live config 里加这个键 |
+| Kimi 或阶跃的预设模型报错/不存在（如 `k3`、`k3-256k`、`step-5-preview`） | 4.0.57 起 Kimi 预设换 K3.1 Pro（`k3`/`k3-256k` → `k3.1-pro`/`k3.1-pro-highspeed`），4.0.59 起 Step Plan 的 `step-5-preview` → `step-5`；**换新只影响新建卡，存量卡保留旧快照** | 在 CCS 里编辑该供应商，手动把模型 ID 改成新值 |
 | 在 Qoder 里停用了某个 skill，CCS 一启用又回来了 | Qoder 用 `settings.json` 的 `skills.disabled` + `skillOverrides` 停用目录仍在的 skill；CCS 启用时会清掉该 skill 的停用标记 | 要长期停用就在 Qoder 里停，或在 CCS 里关掉该应用的 skill 标志 |
 
