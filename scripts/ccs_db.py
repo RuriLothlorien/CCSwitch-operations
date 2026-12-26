@@ -25,8 +25,8 @@ Subcommands:
                   are judged by the 3.20.2 flag rule; a Codex card whose stored
                   API key was wiped by CCS #7434 is reported when it can be
                   restored from the provider table; Codex-invalid MCP keys
-                  type/timeout/autoApprove and the Codex 0.167-obsolete
-                  disable_response_storage key are reported)
+                  type/timeout/autoApprove/toolCallTimeoutMs and the Codex
+                  0.167-obsolete disable_response_storage key are reported)
   doctor          print resolved paths, schema, per-app provider status,
                   Antigravity skills directory form when it exists (`agy_skills:`
                   plus linked entries), Codex session grouping/auth settings and
@@ -40,8 +40,10 @@ Subcommands:
                   a routable provider table and flips requires_openai_auth on
                   proxy OAuth cards; codex-key restores auth.OPENAI_API_KEY from
                   the provider table's experimental_bearer_token; mcp-type strips
-                  type/timeout/autoApprove lines that Codex rejects; codex-0167
-                  removes settings removed by Codex 0.167)
+                  type/timeout/autoApprove lines that Codex rejects and
+                  rewrites legacy toolCallTimeoutMs as native
+                  tool_timeout_sec (CCS 4.0.60+); codex-0167 removes
+                  settings removed by Codex 0.167)
   common-config   get/set/check/extract/set-key/remove-key/status/enable/disable
 
 Safety model:
@@ -3172,6 +3174,25 @@ def mcp_semantic_issues(text):
 
 
 CODEX_INVALID_MCP_KEYS = {"type", "timeout", "autoApprove"}
+# Pre-4.0.60 CCS copied this client field into Codex MCP entries; Codex does
+# not know it. 4.0.60+ converts a positive number to native `tool_timeout_sec`.
+CODEX_TIMEOUT_MS_KEY = "toolCallTimeoutMs"
+
+
+def _codex_timeout_ms_to_seconds(value_text):
+    """Convert a legacy `toolCallTimeoutMs` value to float seconds.
+
+    Mirrors CC Switch 4.0.60's Codex MCP writer: only a positive number is
+    converted (milliseconds / 1000.0, keeping sub-second precision); zero,
+    negative and non-numeric values yield None, so the key is simply dropped.
+    """
+    try:
+        value = tomllib.loads(f"v = {value_text}")["v"]
+    except Exception:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        return None
+    return value / 1000.0
 
 
 def codex_mcp_type_issues(text):
@@ -3179,6 +3200,8 @@ def codex_mcp_type_issues(text):
 
     `type` comes from the pre-4.0 writer; CCS 4.0.21 also stopped copying the
     client-specific `timeout` and `autoApprove` fields into Codex MCP entries.
+    `toolCallTimeoutMs` was dropped in 4.0.60, which now writes a positive
+    value as native `tool_timeout_sec` (seconds) instead.
     """
     issues = []
     for header, path, i, body in parse_sections(text):
@@ -3192,6 +3215,13 @@ def codex_mcp_type_issues(text):
                     f"{header} (line {i + 1 + offset}): `{key}` is rejected by Codex "
                     "(CCS 4.0.21 no longer writes the client-only MCP fields) — re-sync the "
                     "entry (MCP panel off/on) or run "
+                    "'repair --mode mcp-type'"
+                )
+            elif key == CODEX_TIMEOUT_MS_KEY:
+                issues.append(
+                    f"{header} (line {i + 1 + offset}): `{key}` is rejected by Codex "
+                    "(CCS 4.0.60+ writes native `tool_timeout_sec` in seconds instead) — "
+                    "re-sync the entry (MCP panel off/on) or run "
                     "'repair --mode mcp-type'"
                 )
     return issues
@@ -3681,21 +3711,45 @@ def _insert_inline_provider_member(body, provider_id, table_lines):
 
 
 def repair_mcp_type(text):
-    """Strip Codex-invalid keys from `[mcp_servers.<name>]` sections.
+    """Clean Codex-invalid keys from `[mcp_servers.<name>]` sections.
 
-    This covers `type`, `timeout` and `autoApprove`. Sub-tables such as
-    `[mcp_servers.<name>.env]` are left untouched.
+    `type`, `timeout` and `autoApprove` are removed. Legacy `toolCallTimeoutMs`
+    is removed too, and — like CCS 4.0.60+ — a positive numeric value becomes
+    native `tool_timeout_sec` in seconds (milliseconds / 1000.0, sub-second
+    precision kept) unless the entry already carries its own `tool_timeout_sec`,
+    which always wins. Zero, negative and non-numeric values are dropped.
+    Sub-tables such as `[mcp_servers.<name>.env]` are left untouched.
     """
     sections = parse_sections(text)
     removed = []
+    converted = []
     changed = False
     out = []
     for header, path, i, body in sections:
         if path and path[0] == "mcp_servers" and len(path) == 2:
+            has_native_timeout = any(
+                (s := line.strip())
+                and not s.startswith("#")
+                and "=" in s
+                and s.partition("=")[0].strip() == "tool_timeout_sec"
+                for line in body
+            )
             new_body = []
             for line in body:
                 s = line.strip()
                 key = s.partition("=")[0].strip() if s and not s.startswith("#") and "=" in s else ""
+                if key == CODEX_TIMEOUT_MS_KEY:
+                    changed = True
+                    seconds = None
+                    if not has_native_timeout:
+                        seconds = _codex_timeout_ms_to_seconds(s.partition("=")[2])
+                    if seconds is None:
+                        removed.append(f"{header}: {s}")
+                    else:
+                        indent = line[: len(line) - len(line.lstrip())]
+                        new_body.append(f"{indent}tool_timeout_sec = {seconds!r}")
+                        converted.append(f"{header}: {s} -> tool_timeout_sec = {seconds!r}")
+                    continue
                 if key in CODEX_INVALID_MCP_KEYS:
                     changed = True
                     removed.append(f"{header}: {s}")
@@ -3706,9 +3760,17 @@ def repair_mcp_type(text):
             out.append([header, path, i, body])
     if not changed:
         return text, []
-    return _join_sections(out), [
-        f"removed {len(removed)} Codex-invalid MCP key line(s): " + "; ".join(removed[:10])
-    ]
+    messages = []
+    if removed:
+        messages.append(
+            f"removed {len(removed)} Codex-invalid MCP key line(s): " + "; ".join(removed[:10])
+        )
+    if converted:
+        messages.append(
+            f"converted {len(converted)} toolCallTimeoutMs line(s) to tool_timeout_sec: "
+            + "; ".join(converted[:10])
+        )
+    return _join_sections(out), messages
 
 
 def repair_codex_obsolete_keys(text):
@@ -5474,7 +5536,8 @@ def build_parser():
              "because the live config legitimately owns those sections and stripping them "
              "destroys [plugins]/[marketplaces]/[projects]. codex-key restores "
              "auth.OPENAI_API_KEY (provider target only); mcp-type strips "
-             "type/timeout/autoApprove lines that Codex rejects; codex-catalog-path makes "
+             "type/timeout/autoApprove lines that Codex rejects and rewrites legacy "
+             "toolCallTimeoutMs as native tool_timeout_sec (CCS 4.0.60+); codex-catalog-path makes "
              "the CCS-owned live catalog pointer absolute for native Codex config dirs; "
              "codex-0167 removes settings such as disable_response_storage that Codex 0.167 rejects",
     )

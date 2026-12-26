@@ -54,7 +54,7 @@
 | 3.20.4 升级后部分预设/端点/计价与预期不同 | AICodeWith 的 Codex 端点改为 `/v1`（存量卡是创建时快照）；DeepSeek V4 Pro 撤回调价、回到高峰档；`Ling-2.6-1T` 转纯文本 | 存量 AICodeWith 卡手动改端点或重新导入预设；其余是官方行为，无需额外操作 |
 | MiniMax Code（mcode）提示词写入失败 / CCS 找不到数据目录 | 提示词按 UTF-8 字节限 32 KiB；数据目录只认 `MINIMAX_DATA_DIR`/`MAVIS_DATA_DIR` 环境变量（都没有时用 `~/.minimax`） | 用 `prompt-set --app-type mcode`（本技能会先校验 32 KiB）；自定义目录时启动 CCS 也要带同一个环境变量；删除被 `defaultModel` 引用的供应商前先在 MiniMax Code 里换默认模型 |
 | CCS 4.0 里 `common-config` 改了没效果 | 4.0 移除了“通用配置片段”：DB 里的 `common_config_*` 与 `providers.meta.common_config_enabled` 只是升级遗留 | 本技能在 schema v20 上会拒绝所有 `common-config` 命令；共享键写进客户端 live 配置（如 `~/.codex/config.toml`），供应商专属字段写卡片（`provider-block` / `provider-set-key` / `provider-env`） |
-| Codex 因 MCP `type` / `timeout` / `autoApprove` 报错 | 旧版 CCS 或手动配置把其他客户端的字段写进 `[mcp_servers.*]`；4.0.21 起写入时会剥离，但 live 里可能残留旧值 | `check --strict`；`repair --target config.toml --mode mcp-type [--apply]` 或面板关/开重写；不要手写这三项 |
+| Codex 因 MCP `type` / `timeout` / `autoApprove` / `toolCallTimeoutMs` 报错 | 旧版 CCS 或手动配置把其他客户端的字段写进 `[mcp_servers.*]`；4.0.21 起剥离 `timeout`/`autoApprove`，4.0.60 起把正数 `toolCallTimeoutMs` 换算为原生 `tool_timeout_sec`（毫秒/1000，保留小数秒），但 live 里可能残留旧值 | `check --strict`；`repair --target config.toml --mode mcp-type [--apply]`（同样执行换算）或面板关/开重写；不要手写这四项 |
 | Codex 聚合模式下子 agent 读不到任务 | 新版子 agent 工具把任务加密给主 agent 的供应商，跨供应商解不开 | 在聚合设置里打开「聚合模式下子 agent 用经典工具」（`settings.json: codexStackClassicTools`，4.0.13 起默认 true），改完重启 Codex；代价是没有 `followup_task` 等新工具 |
 | Windows 更新 CCS 后，隐藏应用、配置目录覆盖等设置回到默认值 | 4.0.15 之前 `settings.json` 直接覆盖写；新内容更短时旧尾部残留，随后整份解析失败并回落默认值 | 升级 4.0.15+；若首启出现 `settings.json.broken-<time>.bak`，从备份核对并重设；已丢失的旧设置不会自动找回 |
 | Claude Desktop 切换直连/路由/聚合后没有变化 | Desktop 只在启动时读取配置 | 完全退出并重启 Claude Desktop；路由/聚合模式还需保持 CC Switch 运行 |
@@ -122,3 +122,11 @@
 | Kimi 或阶跃的预设模型报错/不存在（如 `k3`、`k3-256k`、`step-5-preview`） | 4.0.57 起 Kimi 预设换 K3.1 Pro（`k3`/`k3-256k` → `k3.1-pro`/`k3.1-pro-highspeed`），4.0.59 起 Step Plan 的 `step-5-preview` → `step-5`；**换新只影响新建卡，存量卡保留旧快照** | 在 CCS 里编辑该供应商，手动把模型 ID 改成新值 |
 | 在 Qoder 里停用了某个 skill，CCS 一启用又回来了 | Qoder 用 `settings.json` 的 `skills.disabled` + `skillOverrides` 停用目录仍在的 skill；CCS 启用时会清掉该 skill 的停用标记 | 要长期停用就在 Qoder 里停，或在 CCS 里关掉该应用的 skill 标志 |
 
+| Codex 保存正在用的官方卡后 `/model` 选择和思考强度丢了 | CCS 4.0.62 之前保存会清空客户端临时选择；4.0.62 起官方卡保留全部模型字段、第三方卡仅保留 `*reasoning_effort` 字段 | 升级 CCS 4.0.62+ 后在 Codex 里重新选择；切走/云同步/进出代理仍会清空，属正常 |
+| 官方卡里出现 `[model_providers.custom] supports_websockets = false`，怀疑被写坏 | 4.0.62 的合法键：开启「统一 Codex 会话历史」时官方镜像按显式偏好写入；默认视为 true | 不要当垃圾键删除或手改；要改这个偏好请在 CCS 里操作 |
+| 切换 Antigravity 账号报错 / 切完额度或当前卡对不上 | 4.0.61 起路由/聚合模式下禁止切换账号；直连切换会一并切到目标官方卡并清网关，当前卡随实际登录账号对齐 | 先在 CCS 里退出路由/聚合回到直连再切账号；只在 `agy` 终端里用它的 `/login`、`/logout` |
+| 聚合切回直连后旧 Codex 会话 404 | 4.0.61 起第三方路由的聚合历史改用 `code_mode_only` 行的 comp_hash | 先在聚合里再发一条再切回直连；已卡住就选可用模型发一条（会报错）→ `/compact` → 完全退出重开 Codex |
+| Gemini 4 Argon 模型不可用 | 4.0.60 起 Gemini 4 Argon 已停用，新预设改用 `gemini-4-carbon`，存量卡保留旧快照 | 编辑该供应商把模型 ID 改成 `gemini-4-carbon` |
+| 升级后用量页速度数字变高 / Codex 模型名后出现闪电 | 4.0.62 起未开路由时 Claude Code/Codex 输出速度扣除了首字等待（历史行重算）；Ultrafast 名称带闪电并按 Ultrafast 价估算 | 是算法变化不是故障，无需处理 |
+| 用量设置没动却每次查额度都启动 agy | 在用量设置里点过 Antigravity 官方供应商的「保存」会打开自动查询（4.0.60） | 把「自动查询间隔」改回 0；额度只在需要时手动刷新 |
+| Skills 页里某条显示「文件缺失」 | 主副本被手动删掉（4.0.61 起显式提示） | 可在 Skills 页批量移除这些记录（只删 DB 记录、保留应用侧文件），或重新安装该 skill |

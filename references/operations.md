@@ -177,7 +177,7 @@ DASHSCOPE_AUTH = "Bearer <key>"
 {"command":"npx","args":["-y","mcp-remote","https://example.com/WebSearch/mcp","--header","Authorization:${DASHSCOPE_AUTH}","--transport","http-first"],"type":"stdio","env":{"DASHSCOPE_AUTH":"Bearer <key>"}}
 ```
 
-> 面板 JSON 里的 `type` 由 CCS 按应用翻译；**Codex 不接受 `[mcp_servers.*]` 里的 `type`、`timeout`、`autoApprove`**（4.0.21 起写入时剥离客户端专用字段）。手写 Codex provider/live config 时不要带这三项，旧值用 `repair --mode mcp-type` 清理。
+> 面板 JSON 里的 `type` 由 CCS 按应用翻译；**Codex 不接受 `[mcp_servers.*]` 里的 `type`、`timeout`、`autoApprove`、`toolCallTimeoutMs`**（4.0.21 起剥离 `timeout`/`autoApprove`；4.0.60 起不再写 `toolCallTimeoutMs`，正数换算为原生 `tool_timeout_sec`（毫秒/1000.0，保留小数秒），已有 `tool_timeout_sec` 优先，0/负数/非数字丢弃）。手写 Codex provider/live config 时不要带这四项，旧值用 `repair --mode mcp-type` 清理（换算规则相同）。
 
 codex provider 的 `settings_config.config` 文本：追加与 config.toml 相同的 TOML 块。
 
@@ -340,12 +340,12 @@ DSH 目录解析顺序：`--dsh-home` → CCS 4.0.26+ `settings.json:dshConfigDi
 python scripts/ccs_db.py doctor                                    # schema v31 + 19 应用 + 标志列 + 配置目录覆盖 + skills 目录解析 + journal_mode + 模式/安全告警
 python scripts/ccs_db.py check --strict                            # 含结构、DSH 思考档位与不可读条目检查
 python scripts/ccs_db.py doctor --audit                            # 含 unreadable entries 明细
-python scripts/ccs_db.py repair --target config.toml --mode mcp-type    # dry-run：清 type/timeout/autoApprove
+python scripts/ccs_db.py repair --target config.toml --mode mcp-type    # dry-run：清 type/timeout/autoApprove，并把 toolCallTimeoutMs 换算为 tool_timeout_sec
 python scripts/ccs_db.py repair --target config.toml --mode codex-catalog-path  # dry-run：相对目录指针
 python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-run：Codex 0.167 废弃键
 ```
 
-要点：4.0.29 升 v25（`enabled_copilot`），4.0.31 升 v26（`enabled_workbuddy`），4.0.34 升 v27（`skills.repo_host` + `skill_repos.host`），4.0.41 升 v28（`enabled_codebuddy`），4.0.44 升 v29（`enabled_zcode`），4.0.45 升 v30（重建 `proxy_config` 加 `agy` 行，为 Antigravity 路由/故障转移准备），4.0.48 升 v31（`enabled_qoder`）；4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43、4.0.46、4.0.47 无 schema 迁移。4.0.20 升 v23（`enabled_omp`），4.0.22 升 v24（`enabled_dsh` + `parser_state`）。**4.0.40 起主库是 WAL 模式**：备份必须走 `snapshot`（SQLite backup API），不要再用 `copy` 拷 `cc-switch.db`——只拷主文件会丢掉还在 `-wal` 里的提交，副本会退回旧 schema。Codex MCP 旧 live 配置可用 `repair --mode mcp-type` 清理 `type`、`timeout`、`autoApprove`。`common-config` 已移除。Claude Desktop 从 4.0.13 起支持直连/路由/聚合；跨供应商 Codex 子代理开关是 `codexStackClassicTools`。`doctor` 警告 `preserveCodexOfficialAuthOnSwitch` 未开启时，若使用依赖 `auth.json` 的 Codex 构建，应在 CCS 设置中打开。
+要点：4.0.29 升 v25（`enabled_copilot`），4.0.31 升 v26（`enabled_workbuddy`），4.0.34 升 v27（`skills.repo_host` + `skill_repos.host`），4.0.41 升 v28（`enabled_codebuddy`），4.0.44 升 v29（`enabled_zcode`），4.0.45 升 v30（重建 `proxy_config` 加 `agy` 行，为 Antigravity 路由/故障转移准备），4.0.48 升 v31（`enabled_qoder`）；4.0.30、4.0.32、4.0.33、4.0.35–4.0.40、4.0.42、4.0.43、4.0.46、4.0.47 无 schema 迁移。4.0.20 升 v23（`enabled_omp`），4.0.22 升 v24（`enabled_dsh` + `parser_state`）。**4.0.40 起主库是 WAL 模式**：备份必须走 `snapshot`（SQLite backup API），不要再用 `copy` 拷 `cc-switch.db`——只拷主文件会丢掉还在 `-wal` 里的提交，副本会退回旧 schema。Codex MCP 旧 live 配置可用 `repair --mode mcp-type` 清理 `type`、`timeout`、`autoApprove`，并把 `toolCallTimeoutMs` 按 4.0.60 规则换算为 `tool_timeout_sec`（毫秒/1000.0，原生优先，非法值丢弃）。`common-config` 已移除。Claude Desktop 从 4.0.13 起支持直连/路由/聚合；跨供应商 Codex 子代理开关是 `codexStackClassicTools`。`doctor` 警告 `preserveCodexOfficialAuthOnSwitch` 未开启时，若使用依赖 `auth.json` 的 Codex 构建，应在 CCS 设置中打开。
 
 4.0.25+ 的 MCP 连通性检查会实际握手或启动本地命令，和 `doctor --audit` 的结构一致性不是一回事；本技能不会为了“验证”而执行未知 MCP。4.0.27+ 配置和 Skill 写入支持软链接；本技能的事务写入同样保留链接。
 
@@ -391,7 +391,8 @@ python scripts/ccs_db.py repair --target config.toml --mode codex-0167  # dry-ru
 ### MCP `type` 与 Pi 同步（4.0）
 
 ```bash
-# Codex 不接受 [mcp_servers.*] 里的 type/timeout/autoApprove；旧 live 值直接清掉
+# Codex 不接受 [mcp_servers.*] 里的 type/timeout/autoApprove/toolCallTimeoutMs；
+# 旧 live 值会被清掉，其中正数 toolCallTimeoutMs 会换算为原生 tool_timeout_sec（秒）
 python scripts/ccs_db.py repair --target config.toml --mode mcp-type
 python scripts/ccs_db.py repair --target provider --provider-id <id> --mode mcp-type --apply
 

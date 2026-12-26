@@ -1,33 +1,32 @@
-# v1.11.1 增量更新
+# v1.12.0 增量更新
 
-本版只做文档结构整理，不改变技能行为与代码：把 `SKILL.md` 中逐版本累积的兼容性/变更历史下沉到 `references/migration.md`，让主文件回到 **65536 字节**写入上限以内，只保留当前基线、关键操作约束与参考索引。
+对齐 CC Switch **4.0.60–4.0.62**（4.0.48–4.0.62 仍是数据库 schema v31，无迁移）：补上 Codex MCP `toolCallTimeoutMs` 的审计与修复，并把这三个版本的行为变化写进文档。
 
 ## 变更
 
-- **`SKILL.md` 瘦身：66,924 → 26,185 字节**（175 → 115 行；功能、命令、schema 均无变化）。
-  - **当前基线**：仍为 CC Switch **4.0.59** / Codex **0.177**、schema **v31**、19 个受管应用；保留各应用最低版本、WAL、懒补列、`common-config` 已移除等当前事实，其余逐版本 schema 对照改为指向 `references/migration.md`。
-  - **操作约束**：§8 改为「主动预检与当前操作约束」，只保留操作规则——预检覆盖范围与 `--force`、`repair --mode live-only` 仅限 provider、通用配置已移除、同步对象判定、先供应商原则、不确定时先读技能。
-  - **参考索引**：`references/migration.md` 条目更新为「按版本发布摘要 + 按主题兼容性明细（3.20.0–4.0.59）」。
-- **`references/migration.md` 新增「兼容性明细（按主题；3.20.0–4.0.59）」**：原 `SKILL.md` §8 的 62 条逐版本明细与旧版（CCS ≤ 3.20.4）`common-config` 维护说明原样迁入（47,221 → 87,585 字节）；文件原有的按版本发布摘要（覆盖 3.20.0–4.0.48 至 4.0.59 等全部历史）保持不变。
-- 行为代码 `scripts/ccs_db.py` 零改动；文档回归断言同步改为校验「基线留在 `SKILL.md`、历史细节位于 `references/migration.md`、`SKILL.md` ≤ 65536 字节」。
+- **Codex MCP `toolCallTimeoutMs`（4.0.60）**：`check --strict` 现在把 `[mcp_servers.*]` 里的 `toolCallTimeoutMs` 报为 Codex 不接受的键；`repair --mode mcp-type`（`--target provider` 或 `config.toml`）按 CCS 4.0.60 的规则处理——正数换算为原生 `tool_timeout_sec`（毫秒 / 1000.0，保留小数秒）；已有原生 `tool_timeout_sec` 优先；0、负数和非数字直接丢弃；始终移除 `toolCallTimeoutMs`，子表（如 `.env`）不动。
+- **版本基线**：文档更新为 **CC Switch 4.0.62 / Codex 0.177**、schema v31；`references/migration.md` 增加 4.0.60 / 4.0.61 / 4.0.62 版本摘要与按主题明细（既有历史原样保留）。
+- **行为要点**：
+  - 4.0.60：Codex / Claude Desktop / Antigravity 桌面版切换或保存后提供「重启应用」按钮（可关提示）；Codex 严格 Responses 大请求压缩；Antigravity 用量设置保存官方供应商会开自动查询（默认关，间隔改回 0 关闭）；Gemini 4 Argon 停用，预设改 `gemini-4-carbon`。
+  - 4.0.61：Claude Code 聚合可按 haiku/sonnet/opus/fable 档位绑定成员 provider+model（`live-state.json` 的 `stack.roleBindings`）；Antigravity 路由/聚合模式下禁止切换账号，直连切换会切到对应官方卡并清网关；聚合切回直连后旧 Codex 会话 404 的处置步骤；Skills 页「文件缺失」记录可批量移除，skills.sh 结果上限 200。
+  - 4.0.62：保存正在使用的 Codex 卡保留已选的 `/model` 与思考强度（官方卡保全部模型字段，第三方卡只保 `*reasoning_effort` 字段；切走/云同步/进出代理仍清空）；官方卡可存合法的 `[model_providers.custom] supports_websockets = false`；Gemini Native 上游 Codex 目录改为 `supports_search_tool: true`；用量输出速度扣首字等待（历史重算）；OpenCode Go/Zen 新地址；Opus/Sonnet 5.6 需 Claude Code ≥ 2.1.354。
+- 新增单测覆盖 `toolCallTimeoutMs` 的检出、换算、原生优先、非法值丢弃、子表保留与 live `config.toml` 修复；其余行为代码无改动。
 
 ## 升级 / 安装（Update / Install）
 
-解压 zip 后整体替换技能目录（`~/.cc-switch/skills/CCSwitch-operations`）即可，或通过 CC Switch 的更新 / 一键导入重新安装。本版无新增依赖、无数据库变更；历史与兼容性查询请看 `references/migration.md`。
+解压 zip 后整体替换技能目录（`~/.cc-switch/skills/CCSwitch-operations`）即可，或通过 CC Switch 的更新 / 一键导入重新安装。本版无新增依赖、无数据库变更；如已有被旧版 CCS 写入 `toolCallTimeoutMs` 的 Codex 配置，升级本技能后运行 `check --strict` 并按提示执行 `repair --mode mcp-type`。
 
-## v1.11.1 Incremental (English)
+## v1.12.0 Incremental (English)
 
-Documentation-only release — no behaviour or code change. The per-version compatibility and change history accumulated in `SKILL.md` is sunk into `references/migration.md`, bringing the main file back under the **65536-byte** write limit and leaving only the current baseline, key operating constraints and the reference index.
+Aligns with CC Switch **4.0.60–4.0.62** (4.0.48–4.0.62 remain database schema v31, no new migrations): adds auditing and repair for the Codex MCP `toolCallTimeoutMs` field and documents the behaviour changes from those three releases.
 
 ### Changes
 
-- **`SKILL.md`: 66,924 → 26,185 bytes** (175 → 115 lines).
-  - **Current baseline**: still CC Switch **4.0.59** / Codex **0.177**, schema **v31**, 19 managed apps, per-app minimum versions, WAL, lazy columns and the removal of `common-config`; the per-release schema mapping now points to `references/migration.md`.
-  - **Operating constraints**: §8 is now "Proactive preflight and current operating constraints" and keeps only rules — preflight scope and `--force`, `repair --mode live-only` being provider-only, `common-config` removed, sync-object disambiguation, provider-first sync, uncertainty handling.
-  - **Reference index**: the `references/migration.md` entry now advertises per-version release digests plus by-topic compatibility details for 3.20.0–4.0.59.
-- **`references/migration.md` gains "兼容性明细（按主题；3.20.0–4.0.59）"**: the 62 topic bullets formerly in `SKILL.md` §8 plus the legacy (CCS ≤ 3.20.4) `common-config` maintenance note moved verbatim (47,221 → 87,585 bytes). The existing per-version release digests (3.20.0–3.20.4, 4.0.4–4.0.59, including 4.0.48) are unchanged.
-- `scripts/ccs_db.py` is untouched. The documentation regression assertion now checks that the baseline stays in `SKILL.md`, the history tokens live in `references/migration.md`, and `SKILL.md` stays within 65536 bytes.
+- **Codex MCP `toolCallTimeoutMs` (4.0.60)**: `check --strict` now reports `toolCallTimeoutMs` inside `[mcp_servers.*]` as a key Codex rejects. `repair --mode mcp-type` (provider or live `config.toml` target) follows CCS 4.0.60: a positive number is converted to native `tool_timeout_sec` (milliseconds / 1000.0, keeping sub-second precision); an existing `tool_timeout_sec` wins; zero, negative and non-numeric values are dropped; the old key is always removed and sub-tables (such as `.env`) are left untouched.
+- **Version baseline**: documentation updated to **CC Switch 4.0.62 / Codex 0.177**, schema v31; `references/migration.md` gains 4.0.60 / 4.0.61 / 4.0.62 release digests and by-topic details (existing history untouched).
+- **Behaviour highlights**: 4.0.60 adds the desktop-app "restart app" button for Codex / Claude Desktop / Antigravity desktop builds, compacting of large Codex requests to strict Responses upstreams, an Antigravity usage auto-query toggle (default off; set the interval back to 0), and replaces the retired Gemini 4 Argon preset with `gemini-4-carbon`. 4.0.61 adds Claude Code stack per-tier model bindings (`stack.roleBindings` in `live-state.json`), blocks Antigravity account switching in route/stack mode (direct mode also switches to the matching official card and clears the gateway), and lets the Skills page bulk-remove missing records (skills.sh results up to 200). 4.0.62 keeps the `/model` and effort chosen in Codex when saving the current card (official cards keep all model fields; third-party cards only `*reasoning_effort` fields; switch-away / cloud sync / proxy clears them again), allows an official card to store `[model_providers.custom] supports_websockets = false`, sets `supports_search_tool: true` in the Gemini Native Codex catalog, excludes time-to-first-token from usage output speed when the router is off (historical rows recalculated), and moves OpenCode Go/Zen presets to new base URLs (Opus/Sonnet 5.6 needs Claude Code ≥ 2.1.354).
+- New tests cover detection, conversion, native precedence, invalid-value dropping, sub-table preservation and live `config.toml` repair; no other behaviour changed.
 
 ### Update / Install
 
-Unzip the release asset and replace the skill directory (`~/.cc-switch/skills/CCSwitch-operations`), or update/re-import through CC Switch. No new dependency and no database change; look up version history in `references/migration.md`.
+Unzip the asset and replace the skill directory (`~/.cc-switch/skills/CCSwitch-operations`), or update / one-click import through CC Switch. No new dependency and no database change; after upgrading, run `check --strict` and follow the hint to run `repair --mode mcp-type` if an older CCS wrote `toolCallTimeoutMs` into a Codex config.
